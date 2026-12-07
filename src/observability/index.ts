@@ -5,6 +5,7 @@ import { DEFAULT_RETENTION_DAYS } from "./rotation.js";
 export * from "./rotation.js";
 export * from "./logger.js";
 export * from "./metrics.js";
+export * from "./insights.js";
 
 const PRUNE_INTERVAL_MS = 6 * 60 * 60_000; // Every 6 hours
 

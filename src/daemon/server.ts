@@ -14,6 +14,7 @@ import type { BusTaskStatus } from "../domains/bus/index.js";
 import type { MemoryScope } from "../domains/memory/index.js";
 import { SecretKbAuthError, SecretKbLockedError } from "../domains/secret-kb/index.js";
 import {
+  collectHubInsights,
   normalizeMetricsWindow,
   type LogLevel,
   type MetricKind,
@@ -116,6 +117,7 @@ export class TsuyoiDaemon implements HubDaemon {
   private tray: TrayController | undefined;
   private readonly sseClients = new Set<ServerResponse>();
   private unsubscribeBus: (() => void) | undefined;
+  private readonly startedAtMs = Date.now();
 
   constructor(options: DaemonOptions) {
     this.runtime = new TsuyoiHubRuntime({ paths: options.paths });
@@ -214,7 +216,12 @@ export class TsuyoiDaemon implements HubDaemon {
             ok: statusCode < 400,
             durationMs,
           });
-          if (!(method === "GET" && (pathname === "/api/logs" || pathname === "/api/metrics"))) {
+          if (
+            !(
+              method === "GET" &&
+              (pathname === "/api/logs" || pathname === "/api/metrics" || pathname === "/api/insights")
+            )
+          ) {
             const level: LogLevel =
               statusCode >= 500 ? "error" : statusCode >= 400 ? "warn" : "info";
             this.runtime.observability.logger.log({
@@ -691,11 +698,22 @@ export class TsuyoiDaemon implements HubDaemon {
       return;
     }
 
-    // --- Observability: Usage/Latency Metrics & Auto-Rotating Logs ---
+    // --- Observability: Usage/Latency Metrics, Insights & Auto-Rotating Logs ---
     if (method === "GET" && pathname === "/api/metrics") {
       const window = normalizeMetricsWindow(url.searchParams.get("window"));
       const summary = this.runtime.observability.metrics.getSummary(window);
       sendJson(res, 200, summary);
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/insights") {
+      const window = normalizeMetricsWindow(url.searchParams.get("window") ?? "30d");
+      const insights = await collectHubInsights(this.runtime, {
+        window,
+        sseClients: this.sseClients.size,
+        startedAtMs: this.startedAtMs,
+      });
+      sendJson(res, 200, insights);
       return;
     }
 

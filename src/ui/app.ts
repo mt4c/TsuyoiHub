@@ -256,6 +256,71 @@ export function renderManagementUiHtml(): string {
       cursor: pointer;
     }
     .seg-btn.active { background: rgba(88,166,255,.15); color: var(--accent); border-color: rgba(88,166,255,.45); }
+    .storage-bar {
+      display: flex;
+      height: 12px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      margin: 10px 0 12px;
+    }
+    .storage-seg { height: 100%; min-width: 2px; transition: width .2s; }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+    .progress-track {
+      height: 10px;
+      border-radius: 999px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      overflow: hidden;
+      margin: 8px 0;
+    }
+    .progress-fill { height: 100%; background: var(--success); border-radius: 999px; transition: width .2s; }
+    .progress-fill.warn { background: var(--warn); }
+    .progress-fill.danger { background: var(--danger); }
+    .insight-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      transition: border-color .15s;
+    }
+    .insight-item:hover { border-color: var(--accent); }
+    .tag.clickable { cursor: pointer; }
+    .tag.clickable:hover { border-color: var(--accent); color: var(--accent); }
+    .health-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .health-cell {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+    .health-cell .h-lbl { font-size: 11px; color: var(--muted); }
+    .health-cell .h-val { font-size: 14px; font-weight: 600; font-family: var(--mono); margin-top: 2px; }
+    .copy-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      margin-top: 6px;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    .copy-row code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
   </style>
 </head>
 <body>
@@ -326,6 +391,69 @@ export function renderManagementUiHtml(): string {
         <div class="card"><div class="label">Secret KB</div><div class="value" id="stat-secret-kb" style="font-size:18px;">Locked</div></div>
         <div class="card"><div class="label">Registered Agents</div><div class="value" id="stat-agents">0</div></div>
         <div class="card"><div class="label">Open Tasks</div><div class="value" id="stat-tasks">0</div></div>
+      </div>
+
+      <div class="split" style="margin-bottom:16px;">
+        <div class="card">
+          <div class="item-head">
+            <span class="item-title">Disk Usage Breakdown</span>
+            <span class="meta" id="disk-total-meta">Calculating...</span>
+          </div>
+          <div id="disk-bar" class="storage-bar"></div>
+          <div id="disk-table"></div>
+        </div>
+        <div class="card">
+          <div class="item-head">
+            <span class="item-title">Most Used Knowledge</span>
+            <span class="meta" id="popular-kb-meta">by search/tool hits</span>
+          </div>
+          <div id="popular-kb-list" class="list" style="margin-top:8px;"></div>
+          <div style="margin-top:14px;">
+            <div class="meta" style="margin-bottom:6px;text-transform:uppercase;letter-spacing:.04em;">Recently Updated</div>
+            <div id="recent-kb-list" class="list"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="split" style="margin-bottom:16px;">
+        <div class="card">
+          <div class="item-head">
+            <span class="item-title">Memory Budget &amp; KB Analytics</span>
+            <span class="meta" id="mem-budget-meta">0 / 12000 chars</span>
+          </div>
+          <div class="progress-track"><div id="mem-budget-fill" class="progress-fill" style="width:0%;"></div></div>
+          <div class="meta" id="mem-budget-sub">global.md bootstrap budget utilization</div>
+          <div style="margin-top:14px;">
+            <div class="meta" style="margin-bottom:6px;">Top Tags (click to filter KB)</div>
+            <div id="insight-tags" class="tags"></div>
+          </div>
+          <div style="margin-top:12px;">
+            <div class="meta" style="margin-bottom:6px;">Scopes</div>
+            <div id="insight-scopes" class="tags"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="item-head">
+            <span class="item-title">Daemon Health &amp; Quick Connect</span>
+            <span class="meta" id="health-platform-meta">-</span>
+          </div>
+          <div id="health-grid" class="health-grid"></div>
+          <div style="margin-top:12px;">
+            <div class="meta" style="margin-bottom:4px;">Quick Connect</div>
+            <div class="copy-row">
+              <code id="qc-mcp-url">http://127.0.0.1:47891/mcp</code>
+              <button class="btn secondary sm" data-copy-el="qc-mcp-url">Copy</button>
+            </div>
+            <div class="copy-row">
+              <code id="qc-link-cmd">tsuyoi link-agent copilot</code>
+              <button class="btn secondary sm" data-copy-el="qc-link-cmd">Copy</button>
+            </div>
+            <div class="copy-row">
+              <code id="qc-export-cmd">tsuyoi export ./tsuyoihub-backup --git</code>
+              <button class="btn secondary sm" data-copy-el="qc-export-cmd">Copy</button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="split" style="margin-bottom:16px;">
@@ -1042,14 +1170,167 @@ export function renderManagementUiHtml(): string {
       }
     }
 
+    function fmtUptime(sec) {
+      sec = Math.max(0, Math.floor(sec || 0));
+      const d = Math.floor(sec / 86400);
+      const h = Math.floor((sec % 86400) / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      const s = sec % 60;
+      if (d > 0) return d + "d " + h + "h";
+      if (h > 0) return h + "h " + m + "m";
+      if (m > 0) return m + "m " + s + "s";
+      return s + "s";
+    }
+
+    const DISK_COLORS = {
+      "kb": "#58a6ff",
+      "memory": "#3fb950",
+      "secret-kb": "#a371f7",
+      "state-db": "#d29922",
+      "logs": "#f0883e",
+      "metrics": "#39c5cf",
+      "config": "#8b949e",
+    };
+
+    async function loadInsights() {
+      const ins = await api("/api/insights?window=" + encodeURIComponent(activeMetricWindow));
+
+      // 1. Disk Usage Breakdown
+      $("#disk-total-meta").textContent = fmtBytes(ins.disk.totalBytes) + " · " + ins.disk.totalFiles + " files";
+      const nonZero = ins.disk.areas.filter((a) => a.bytes > 0);
+      $("#disk-bar").innerHTML = nonZero.length
+        ? nonZero.map((a) => \`<div class="storage-seg" style="width:\${Math.max(1.5, a.percentage)}%;background:\${DISK_COLORS[a.id] || "#8b949e"};" title="\${esc(a.label)}: \${fmtBytes(a.bytes)} (\${a.percentage}%)"></div>\`).join("")
+        : '<div class="storage-seg" style="width:100%;background:var(--surface-2);"></div>';
+
+      $("#disk-table").innerHTML = \`
+        <table class="data-table">
+          <thead><tr><th>Area</th><th>Sync</th><th>Files</th><th>Size</th><th>%</th></tr></thead>
+          <tbody>
+            \${ins.disk.areas.map((a) => \`
+              <tr>
+                <td><span class="dot" style="background:\${DISK_COLORS[a.id] || "#8b949e"};"></span>\${esc(a.label)}</td>
+                <td><span class="tag">\${a.portable ? "portable" : "local"}</span></td>
+                <td>\${a.files}</td>
+                <td>\${fmtBytes(a.bytes)}</td>
+                <td>\${a.percentage}%</td>
+              </tr>
+            \`).join("")}
+          </tbody>
+        </table>
+      \`;
+
+      // 2. Most Used Knowledge & Recently Updated
+      $("#popular-kb-meta").textContent = "window: " + ins.window;
+      const popEl = $("#popular-kb-list");
+      if (!ins.mostUsedKnowledge.length) {
+        popEl.innerHTML = '<div class="meta">No KB hits recorded in this window yet. Search or query KB via MCP/UI to track usage.</div>';
+      } else {
+        popEl.innerHTML = ins.mostUsedKnowledge.map((k, idx) => \`
+          <div class="insight-item" data-jump-kb="\${esc(k.title)}">
+            <div style="min-width:0;">
+              <div class="item-title" style="font-size:13px;">#\${idx + 1} \${esc(k.title)}</div>
+              <div class="meta">\${esc(k.scope)}\${k.tags.length ? " · " + esc(k.tags.join(", ")) : ""}</div>
+            </div>
+            <span class="badge ok">\${k.hits} hit\${k.hits === 1 ? "" : "s"}</span>
+          </div>
+        \`).join("");
+      }
+
+      const recEl = $("#recent-kb-list");
+      if (!ins.recentKnowledge.length) {
+        recEl.innerHTML = '<div class="meta">No KB entries yet.</div>';
+      } else {
+        recEl.innerHTML = ins.recentKnowledge.slice(0, 4).map((k) => \`
+          <div class="insight-item" data-jump-kb="\${esc(k.title)}">
+            <div style="min-width:0;">
+              <div class="item-title" style="font-size:13px;">\${esc(k.title)}</div>
+              <div class="meta">\${esc(k.scope)}</div>
+            </div>
+            <span class="meta">\${esc(new Date(k.updatedAt).toLocaleDateString())}</span>
+          </div>
+        \`).join("");
+      }
+
+      $$("[data-jump-kb]").forEach((row) => {
+        row.addEventListener("click", () => {
+          $("#kb-query").value = row.dataset.jumpKb;
+          $("#kb-scope").value = "";
+          switchTab("kb");
+          loadKb().catch(() => {});
+        });
+      });
+
+      // 3. Memory Budget & KB Tags / Scopes
+      const mb = ins.memoryBudget;
+      $("#mem-budget-meta").textContent = mb.globalChars + " / " + mb.maxBootstrapChars + " chars (" + mb.utilizationPct + "%)";
+      const fill = $("#mem-budget-fill");
+      fill.style.width = Math.min(100, mb.utilizationPct) + "%";
+      fill.className = "progress-fill" + (mb.utilizationPct >= 90 ? " danger" : mb.utilizationPct >= 70 ? " warn" : "");
+      $("#mem-budget-sub").textContent =
+        "Total memory: " + mb.totalMemoryChars + " chars · " + mb.patternCount + " pattern(s) · " + mb.repoCount + " repo override(s)";
+
+      $("#insight-tags").innerHTML = ins.topTags.length
+        ? ins.topTags.map((t) => \`<span class="tag clickable" data-filter-tag="\${esc(t.name)}">#\${esc(t.name)} (\${t.count})</span>\`).join("")
+        : '<span class="meta">No tags yet.</span>';
+      $$("[data-filter-tag]").forEach((el) => {
+        el.addEventListener("click", () => {
+          $("#kb-query").value = el.dataset.filterTag;
+          $("#kb-scope").value = "";
+          switchTab("kb");
+          loadKb().catch(() => {});
+        });
+      });
+
+      $("#insight-scopes").innerHTML = ins.scopes.length
+        ? ins.scopes.map((s) => \`<span class="tag clickable" data-filter-scope="\${esc(s.name)}">\${esc(s.name)} (\${s.count})</span>\`).join("")
+        : '<span class="meta">No scopes yet.</span>';
+      $$("[data-filter-scope]").forEach((el) => {
+        el.addEventListener("click", () => {
+          $("#kb-query").value = "";
+          $("#kb-scope").value = el.dataset.filterScope;
+          switchTab("kb");
+          loadKb().catch(() => {});
+        });
+      });
+
+      // 4. Daemon Health & Quick Connect
+      const h = ins.health;
+      $("#health-platform-meta").textContent = h.platform + "/" + h.arch + " · " + h.nodeVersion;
+      const t = ins.tasksByStatus || {};
+      $("#health-grid").innerHTML = \`
+        <div class="health-cell"><div class="h-lbl">Uptime</div><div class="h-val">\${fmtUptime(h.uptimeSeconds)}</div></div>
+        <div class="health-cell"><div class="h-lbl">Memory RSS</div><div class="h-val">\${fmtBytes(h.rssBytes)}</div></div>
+        <div class="health-cell"><div class="h-lbl">Heap Used</div><div class="h-val">\${fmtBytes(h.heapUsedBytes)}</div></div>
+        <div class="health-cell"><div class="h-lbl">SSE Clients</div><div class="h-val">\${h.sseClients}</div></div>
+        <div class="health-cell"><div class="h-lbl">Agents Online</div><div class="h-val">\${ins.agents.online}/\${ins.agents.total}</div></div>
+        <div class="health-cell"><div class="h-lbl">Tasks Done</div><div class="h-val">\${t.completed || 0}/\${(t.open || 0) + (t.claimed || 0) + (t.completed || 0) + (t.failed || 0)}</div></div>
+      \`;
+      $("#qc-mcp-url").textContent = location.origin + "/mcp";
+    }
+
+    $$("[data-copy-el]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const el = document.getElementById(btn.dataset.copyEl);
+        if (!el) return;
+        try {
+          await navigator.clipboard.writeText(el.textContent || "");
+          toast("Copied to clipboard");
+        } catch {
+          toast("Copy failed — select text manually", "error");
+        }
+      });
+    });
+
     $$("[data-window]").forEach((btn) => {
       btn.addEventListener("click", () => {
         activeMetricWindow = btn.dataset.window;
         $$("[data-window]").forEach((b) => b.classList.toggle("active", b === btn));
-        loadMetrics().catch((err) => toast(err.message, "error"));
+        Promise.all([loadMetrics(), loadInsights()]).catch((err) => toast(err.message, "error"));
       });
     });
-    $("#btn-refresh-metrics").addEventListener("click", () => loadMetrics().catch((err) => toast(err.message, "error")));
+    $("#btn-refresh-metrics").addEventListener("click", () => {
+      Promise.all([loadMetrics(), loadInsights()]).catch((err) => toast(err.message, "error"));
+    });
 
     async function loadLogs() {
       const params = new URLSearchParams();
@@ -1302,7 +1583,7 @@ export function renderManagementUiHtml(): string {
       const hash = location.hash.replace("#", "");
       if (["overview", "memory", "kb", "secret-kb", "bus", "logs", "settings"].includes(hash)) switchTab(hash);
       try {
-        await Promise.all([loadSettings(), loadMemory(), loadKb(), loadBus(), loadSecretKbStatus(), loadMetrics(), loadLogs()]);
+        await Promise.all([loadSettings(), loadMemory(), loadKb(), loadBus(), loadSecretKbStatus(), loadMetrics(), loadInsights(), loadLogs()]);
         connectSse();
       } catch (err) {
         toast("Failed to load hub data: " + err.message, "error");
