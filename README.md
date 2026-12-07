@@ -37,6 +37,36 @@ See [docs/architecture.md](docs/architecture.md) for details.
 └── tests/                    # Vitest test suite
 ```
 
+## Portability & Sync Across Machines
+
+TsuyoiHub separates portable data (`config.yaml`, `memory/`, `kb/`) from machine-local state (`local.yaml`, `state.db*`, `run/`) so `~/.tsuyoihub/` can be managed directly as a Git repository or copied cleanly to another machine.
+
+### Option 1: Keep `~/.tsuyoihub` as a Git repo
+
+```bash
+# On Machine A
+tsuyoi init --git --remote <your-private-repo-url>
+git -C ~/.tsuyoihub push -u origin main
+
+# On Machine B
+git clone <your-private-repo-url> ~/.tsuyoihub
+tsuyoi init
+```
+
+### Option 2: Export and import a portable folder
+
+```bash
+# Export portable data only (excludes local.yaml, state.db, run/)
+tsuyoi export ./tsuyoihub-backup
+# Or export as a ready-to-push Git repository
+tsuyoi export ./tsuyoihub-repo --git --remote <your-private-repo-url>
+
+# Import on another machine (preserves local.yaml and state.db)
+tsuyoi import ./tsuyoihub-backup
+# Pass --overwrite to replace existing files
+tsuyoi import ./tsuyoihub-backup --overwrite
+```
+
 ## Development
 
 ```bash
@@ -50,6 +80,7 @@ Run the CLI locally during development:
 
 ```bash
 npm run dev:cli -- --help
+npm run dev:cli -- init --git
 npm run dev:cli -- paths
 ```
 

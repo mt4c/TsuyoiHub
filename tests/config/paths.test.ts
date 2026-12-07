@@ -17,6 +17,7 @@ describe("resolveHubPaths", () => {
     expect(paths.kbDir).toBe(path.join(expectedRoot, "kb"));
     expect(paths.dbPath).toBe(path.join(expectedRoot, "state.db"));
     expect(paths.configPath).toBe(path.join(expectedRoot, "config.yaml"));
+    expect(paths.localConfigPath).toBe(path.join(expectedRoot, "local.yaml"));
     expect(paths.runtimeDir).toBe(path.join(expectedRoot, "run"));
   });
 

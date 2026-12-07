@@ -11,11 +11,13 @@ export interface HubPaths {
   readonly memoryDir: string;
   /** Markdown + YAML frontmatter documents for the shared knowledge base. */
   readonly kbDir: string;
-  /** SQLite database (FTS5 search index and service bus state). */
-  readonly dbPath: string;
-  /** Hub configuration file path. */
+  /** Portable, non-secret hub configuration (safe to commit to Git). */
   readonly configPath: string;
-  /** Daemon runtime metadata (port, pid, lock). */
+  /** Machine-local overrides and daemon bearer token (gitignored). */
+  readonly localConfigPath: string;
+  /** SQLite database (rebuildable FTS5 index and ephemeral service bus state, gitignored). */
+  readonly dbPath: string;
+  /** Daemon runtime metadata (port, pid, lock, gitignored). */
   readonly runtimeDir: string;
 }
 
@@ -38,8 +40,9 @@ export function resolveHubPaths(options: ResolveHubPathsOptions = {}): HubPaths 
     root,
     memoryDir: path.join(root, "memory"),
     kbDir: path.join(root, "kb"),
-    dbPath: path.join(root, "state.db"),
     configPath: path.join(root, "config.yaml"),
+    localConfigPath: path.join(root, "local.yaml"),
+    dbPath: path.join(root, "state.db"),
     runtimeDir: path.join(root, "run"),
   };
 }

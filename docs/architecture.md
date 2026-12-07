@@ -33,26 +33,32 @@ TsuyoiHub is a local-first, provider-agnostic hub for AI agents built on Node.js
 - Metadata fields: `id`, `title`, `tags`, `scope` (`global` | `repo:<name>` | `topic:<name>`), `summary`, `source_agent`, `created_at`, `updated_at`.
 
 ### 3. Agent Service Bus & Local Daemon (`src/domains/bus`, `src/daemon`)
-- Single local daemon (`tsuyoi daemon` on `127.0.0.1:<port>`) authenticated with a local bearer token stored in `~/.tsuyoihub/config.yaml`, backed by SQLite (`~/.tsuyoihub/state.db`) and SSE.
+- Single local daemon (`tsuyoi daemon` on `127.0.0.1:<port>`) authenticated with a local bearer token stored in `~/.tsuyoihub/local.yaml` (gitignored), backed by SQLite (`~/.tsuyoihub/state.db`) and SSE.
 - **Agent Registry**: `bus_register` with role, repo, capabilities, and heartbeat tracking.
 - **Direct & Topic Messaging**: `bus_send`, `bus_poll`, and `bus_wait` (long-poll timeout).
 - **Shared Task / Handoff Queue**: `bus_task_create`, `bus_task_claim`, and `bus_task_complete` with KB entry references.
 
-## Local-First Storage (`~/.tsuyoihub/`)
+## Local-First, Git-Portable Storage (`~/.tsuyoihub/`)
 
-All local state lives under `~/.tsuyoihub/` (overridable via `TSUYOIHUB_HOME`):
+All local state lives under `~/.tsuyoihub/` (overridable via `TSUYOIHUB_HOME`), cleanly split into **portable data** (safe to version in Git or copy between machines) and **machine-local state** (gitignored):
 
 ```text
 ~/.tsuyoihub/
-├── config.yaml      # Hub configuration and local daemon bearer token
-├── memory/
+├── .gitignore       # Excludes machine-local secrets, SQLite DB, and runtime files
+├── config.yaml      # Portable, non-secret hub configuration (Git-tracked)
+├── memory/          # Common init memory (Git-tracked)
 │   ├── global.md    # Always-loaded common rules
 │   ├── patterns/    # Job-specific patterns (<job>.md)
 │   └── repos/       # Repo-specific memory (<repo>.md)
-├── kb/              # Shared knowledge base (Markdown + YAML frontmatter)
-├── state.db         # SQLite database (FTS5 search index & service bus state)
-└── run/             # Daemon runtime metadata (PID, port, locks)
+├── kb/              # Shared knowledge base (Markdown + YAML frontmatter, Git-tracked)
+├── local.yaml       # Machine-local overrides & daemon bearer token (gitignored)
+├── state.db         # SQLite database (rebuildable FTS5 index & bus state, gitignored)
+└── run/             # Daemon runtime metadata (PID, port, locks, gitignored)
 ```
 
 - **Markdown + YAML frontmatter** keeps memory and knowledge entries human-editable, diffable, and portable.
-- **SQLite (FTS5)** provides fast full-text search across memory/KB documents and durable local state for the agent service bus.
+- **SQLite (FTS5)** provides fast full-text search across memory/KB documents and durable local state for the agent service bus, while remaining rebuildable on a new machine.
+- **Portability (`src/storage/portable.ts`)**:
+  - `tsuyoi init --git [--remote <url>]` turns `~/.tsuyoihub` directly into a Git repo with a safe `.gitignore`. On a second machine, clone the repo to `~/.tsuyoihub` and run `tsuyoi init` to recreate local-only directories without overwriting tracked data.
+  - `tsuyoi export <dest> [--git] [--remote <url>] [--force]` exports only portable files (`config.yaml`, `memory/`, `kb/`, `.gitignore`), never copying `local.yaml`, `state.db*`, or `run/`.
+  - `tsuyoi import <source> [--overwrite]` copies portable data into `~/.tsuyoihub` while preserving machine-local state.
