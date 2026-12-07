@@ -14,6 +14,10 @@ state.db-wal
 # Daemon runtime files
 run/
 
+# Auto-rotated machine-local logs & usage/latency metrics (30-day retention)
+logs/
+metrics/
+
 # OS & editor files
 .DS_Store
 Thumbs.db
@@ -41,7 +45,7 @@ Add shared rules and patterns here that every agent should load on startup.
 `;
 
 export const PORTABLE_ROOT_FILES = ["config.yaml"] as const;
-export const PORTABLE_SUBDIRS = ["memory", "kb"] as const;
+export const PORTABLE_SUBDIRS = ["memory", "kb", "secret-kb"] as const;
 
 export interface InitHubOptions {
   readonly paths?: HubPaths;
@@ -195,7 +199,10 @@ export function initHub(options: InitHubOptions = {}): InitHubResult {
   fs.mkdirSync(path.join(paths.memoryDir, "patterns"), { recursive: true });
   fs.mkdirSync(path.join(paths.memoryDir, "repos"), { recursive: true });
   fs.mkdirSync(paths.kbDir, { recursive: true });
+  fs.mkdirSync(paths.secretKbDir, { recursive: true });
   fs.mkdirSync(paths.runtimeDir, { recursive: true });
+  fs.mkdirSync(paths.logsDir, { recursive: true });
+  fs.mkdirSync(paths.metricsDir, { recursive: true });
 
   writeIfMissing(path.join(paths.root, ".gitignore"), HUB_GITIGNORE_CONTENT, createdFiles, paths.root);
   writeIfMissing(paths.configPath, DEFAULT_CONFIG_YAML, createdFiles, paths.root);
@@ -334,7 +341,10 @@ export function importHub(options: ImportHubOptions): ImportHubResult {
   fs.mkdirSync(paths.root, { recursive: true });
   fs.mkdirSync(paths.memoryDir, { recursive: true });
   fs.mkdirSync(paths.kbDir, { recursive: true });
+  fs.mkdirSync(paths.secretKbDir, { recursive: true });
   fs.mkdirSync(paths.runtimeDir, { recursive: true });
+  fs.mkdirSync(paths.logsDir, { recursive: true });
+  fs.mkdirSync(paths.metricsDir, { recursive: true });
   const targetGitignore = path.join(paths.root, ".gitignore");
   if (!fs.existsSync(targetGitignore)) {
     fs.writeFileSync(targetGitignore, HUB_GITIGNORE_CONTENT, "utf8");

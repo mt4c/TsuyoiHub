@@ -219,6 +219,43 @@ export function renderManagementUiHtml(): string {
     #toast.error { border-color: var(--danger); color: #ffdcd7; }
     #toast.ok { border-color: var(--success); }
     .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .badge.err { color: var(--danger); border-color: rgba(248,81,73,.4); }
+    .chart-box { width: 100%; overflow-x: auto; margin-top: 8px; }
+    .chart-box svg { width: 100%; height: 170px; display: block; }
+    table.data-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+    table.data-table th, table.data-table td {
+      text-align: left;
+      padding: 7px 8px;
+      border-bottom: 1px solid var(--border);
+      font-family: var(--mono);
+    }
+    table.data-table th { color: var(--muted); font-weight: 600; font-family: var(--font); }
+    .log-row {
+      display: grid;
+      grid-template-columns: 155px 62px 86px 1fr 70px;
+      gap: 8px;
+      align-items: center;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      font-family: var(--mono);
+    }
+    .log-row:last-child { border-bottom: 0; }
+    .lvl { text-transform: uppercase; font-weight: 700; font-size: 11px; text-align: center; padding: 2px 6px; border-radius: 4px; }
+    .lvl.info { color: var(--accent); background: rgba(88,166,255,.12); }
+    .lvl.warn { color: var(--warn); background: rgba(210,153,34,.15); }
+    .lvl.error { color: var(--danger); background: rgba(248,81,73,.16); }
+    .lvl.debug { color: var(--muted); background: var(--surface-2); }
+    .seg-btn {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .seg-btn.active { background: rgba(88,166,255,.15); color: var(--accent); border-color: rgba(88,166,255,.45); }
   </style>
 </head>
 <body>
@@ -228,10 +265,12 @@ export function renderManagementUiHtml(): string {
       <span id="port-badge" class="badge">:---</span>
     </div>
     <nav>
-      <button data-tab="overview" class="active">Overview</button>
+      <button data-tab="overview" class="active">Dashboard</button>
       <button data-tab="memory">Common Memory</button>
       <button data-tab="kb">Knowledge Base</button>
+      <button data-tab="secret-kb">Secret KB</button>
       <button data-tab="bus">Service Bus</button>
+      <button data-tab="logs">Logs</button>
       <button data-tab="settings">App Settings</button>
     </nav>
     <div class="sidebar-footer">
@@ -241,23 +280,70 @@ export function renderManagementUiHtml(): string {
   </aside>
 
   <main>
-    <!-- OVERVIEW -->
+    <!-- OVERVIEW / DASHBOARD -->
     <section id="tab-overview" class="panel active">
-      <h1>Dashboard</h1>
-      <p class="sub">Local, provider-agnostic hub for shared agent memory, knowledge base, and multi-agent coordination.</p>
+      <div class="item-head" style="margin-bottom:6px;">
+        <div>
+          <h1>Dashboard</h1>
+          <p class="sub" style="margin-bottom:0;">Usage, latency metrics, live hub status, and 30-day auto-rotated observability.</p>
+        </div>
+        <div class="row">
+          <button class="seg-btn" data-window="1h">1h</button>
+          <button class="seg-btn active" data-window="24h">24h</button>
+          <button class="seg-btn" data-window="7d">7d</button>
+          <button class="seg-btn" data-window="30d">30d</button>
+          <button class="btn secondary sm" id="btn-refresh-metrics">Refresh</button>
+        </div>
+      </div>
+
+      <div class="grid" style="margin-top:14px;">
+        <div class="card"><div class="label">Requests (<span id="metric-window-label">24h</span>)</div><div class="value" id="metric-total">0</div></div>
+        <div class="card"><div class="label">Error Rate</div><div class="value" id="metric-err-rate">0%</div></div>
+        <div class="card"><div class="label">Avg Latency</div><div class="value" id="metric-avg-ms">0 ms</div></div>
+        <div class="card"><div class="label">P95 Latency</div><div class="value" id="metric-p95-ms">0 ms</div></div>
+      </div>
+
+      <div class="split" style="margin-bottom:16px;">
+        <div class="card">
+          <div class="item-head">
+            <span class="item-title">Usage (Requests &amp; Errors)</span>
+            <span class="meta" id="metric-retention-meta">30-day retention</span>
+          </div>
+          <div id="chart-usage" class="chart-box"></div>
+        </div>
+        <div class="card">
+          <div class="item-head">
+            <span class="item-title">Latency (Avg &amp; P95 ms)</span>
+            <span class="meta" id="metric-p99-meta">p50: 0ms · p99: 0ms</span>
+          </div>
+          <div id="chart-latency" class="chart-box"></div>
+        </div>
+      </div>
+
       <div class="grid">
         <div class="card"><div class="label">Memory Entries</div><div class="value" id="stat-memory">0</div></div>
         <div class="card"><div class="label">KB Entries</div><div class="value" id="stat-kb">0</div></div>
+        <div class="card"><div class="label">Secret KB</div><div class="value" id="stat-secret-kb" style="font-size:18px;">Locked</div></div>
         <div class="card"><div class="label">Registered Agents</div><div class="value" id="stat-agents">0</div></div>
         <div class="card"><div class="label">Open Tasks</div><div class="value" id="stat-tasks">0</div></div>
       </div>
-      <div class="card">
-        <div class="item-head">
-          <span class="item-title">Live Bus Activity (SSE)</span>
-          <button class="btn secondary sm" id="btn-clear-events">Clear</button>
+
+      <div class="split" style="margin-bottom:16px;">
+        <div class="card">
+          <div class="item-head">
+            <span class="item-title">Top Operations &amp; Endpoints</span>
+            <span class="meta">count / avg / p95</span>
+          </div>
+          <div id="top-ops-table"></div>
         </div>
-        <div id="event-log" class="list" style="margin-top:8px;">
-          <div class="meta">Waiting for live events...</div>
+        <div class="card">
+          <div class="item-head">
+            <span class="item-title">Live Bus Activity (SSE)</span>
+            <button class="btn secondary sm" id="btn-clear-events">Clear</button>
+          </div>
+          <div id="event-log" class="list" style="margin-top:8px;">
+            <div class="meta">Waiting for live events...</div>
+          </div>
         </div>
       </div>
     </section>
@@ -336,6 +422,81 @@ export function renderManagementUiHtml(): string {
       </div>
     </section>
 
+    <!-- SECRET KNOWLEDGE BASE -->
+    <section id="tab-secret-kb" class="panel">
+      <div class="item-head" style="margin-bottom:6px;">
+        <div>
+          <h1>Secret Knowledge Base</h1>
+          <p class="sub" style="margin-bottom:0;">AES-256-GCM encrypted at rest (Git-portable). Decrypted only in memory while unlocked — never stored in <code>state.db</code>.</p>
+        </div>
+        <div class="row">
+          <span id="secret-status-badge" class="badge warn">Checking...</span>
+          <button class="btn danger sm" id="btn-secret-lock" style="display:none;">Lock Now</button>
+        </div>
+      </div>
+
+      <div id="secret-init-card" class="card" style="max-width:520px;margin-top:14px;display:none;">
+        <h2 style="margin-top:0;">Initialize Secret KB Vault</h2>
+        <p class="sub">Choose a master password (min 6 chars). Your password is never saved to disk.</p>
+        <form id="secret-init-form">
+          <label class="field"><span>Master Password</span><input name="password" type="password" minlength="6" required /></label>
+          <label class="field"><span>Confirm Password</span><input name="confirm" type="password" minlength="6" required /></label>
+          <label class="field"><span>Idle Auto-Lock (minutes, 0 = disabled)</span><input name="autoLockMinutes" type="number" min="0" max="1440" value="15" /></label>
+          <button class="btn" type="submit">Initialize &amp; Unlock</button>
+        </form>
+      </div>
+
+      <div id="secret-unlock-card" class="card" style="max-width:520px;margin-top:14px;display:none;">
+        <h2 style="margin-top:0;">Unlock Secret KB</h2>
+        <p class="sub" id="secret-locked-meta">Enter your password to decrypt entries into memory.</p>
+        <form id="secret-unlock-form">
+          <label class="field"><span>Master Password</span><input name="password" type="password" required /></label>
+          <label class="field"><span>Idle Auto-Lock (minutes, 0 = disabled)</span><input name="autoLockMinutes" type="number" min="0" max="1440" value="15" /></label>
+          <button class="btn" type="submit">Unlock Vault</button>
+        </form>
+      </div>
+
+      <div id="secret-unlocked-area" style="display:none;margin-top:14px;">
+        <div class="row" style="margin-bottom:14px;">
+          <input id="secret-query" placeholder="Search Secret KB (in-memory FTS5)..." style="max-width:340px;" />
+          <input id="secret-scope" placeholder="Scope filter" style="max-width:180px;" />
+          <button class="btn" id="btn-secret-search">Search</button>
+          <button class="btn secondary" id="btn-toggle-chpw">Change Password</button>
+          <span class="meta" id="secret-expiry-meta"></span>
+        </div>
+
+        <div id="secret-chpw-card" class="card" style="max-width:520px;margin-bottom:14px;display:none;">
+          <h2 style="margin-top:0;">Change Master Password</h2>
+          <form id="secret-chpw-form">
+            <label class="field"><span>Current Password</span><input name="currentPassword" type="password" required /></label>
+            <label class="field"><span>New Password (min 6 chars)</span><input name="newPassword" type="password" minlength="6" required /></label>
+            <button class="btn" type="submit">Re-encrypt Vault</button>
+          </form>
+        </div>
+
+        <div class="split">
+          <div id="secret-list" class="list"></div>
+          <div class="card">
+            <h2 style="margin-top:0;">Upsert Secret Entry</h2>
+            <form id="secret-form">
+              <label class="field"><span>ID (optional slug)</span><input name="id" placeholder="auto-generated from title if empty" /></label>
+              <label class="field"><span>Title</span><input name="title" required /></label>
+              <label class="field"><span>Summary</span><input name="summary" /></label>
+              <div class="row" style="margin-bottom:10px;">
+                <label class="field" style="flex:1;margin:0;"><span>Scope</span><input name="scope" value="global" /></label>
+                <label class="field" style="flex:1;margin:0;"><span>Tags (comma-separated)</span><input name="tags" placeholder="credentials, prod" /></label>
+              </div>
+              <label class="field"><span>Sensitive Content</span><textarea name="content" required></textarea></label>
+              <div class="row">
+                <button class="btn" type="submit">Encrypt &amp; Save</button>
+                <button class="btn secondary" type="button" id="btn-reset-secret">Clear</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- SERVICE BUS -->
     <section id="tab-bus" class="panel">
       <h1>Agent Service Bus</h1>
@@ -370,6 +531,39 @@ export function renderManagementUiHtml(): string {
               <button class="btn" type="submit">Publish Message</button>
             </form>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- LOGS -->
+    <section id="tab-logs" class="panel">
+      <div class="item-head" style="margin-bottom:6px;">
+        <div>
+          <h1>Logs</h1>
+          <p class="sub" style="margin-bottom:0;">Structured application, HTTP, MCP, and Secret KB logs with daily/size auto-rotation and 30-day automatic deletion.</p>
+        </div>
+        <div class="row">
+          <span id="logs-retention-badge" class="badge">30-day retention</span>
+          <button class="btn secondary sm" id="btn-prune-obs">Run Retention Cleanup</button>
+        </div>
+      </div>
+
+      <div class="row" style="margin:14px 0;">
+        <select id="log-level" style="max-width:130px;">
+          <option value="">All levels</option>
+          <option value="info">info</option>
+          <option value="warn">warn</option>
+          <option value="error">error</option>
+          <option value="debug">debug</option>
+        </select>
+        <input id="log-source" placeholder="Source (http, mcp, daemon, secret-kb)" style="max-width:240px;" />
+        <input id="log-search" placeholder="Search log messages..." style="max-width:260px;" />
+        <button class="btn" id="btn-logs-refresh">Refresh</button>
+      </div>
+
+      <div class="card" style="padding:0;overflow:hidden;">
+        <div id="logs-list">
+          <div class="meta" style="padding:14px;">Loading logs...</div>
         </div>
       </div>
     </section>
@@ -741,6 +935,349 @@ export function renderManagementUiHtml(): string {
       $("#event-log").innerHTML = '<div class="meta">Cleared.</div>';
     });
 
+    function fmtBytes(bytes) {
+      if (!bytes || bytes < 1024) return (bytes || 0) + " B";
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+      return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+    }
+
+    let activeMetricWindow = "24h";
+
+    function renderUsageChart(series) {
+      const box = $("#chart-usage");
+      if (!series || !series.length) {
+        box.innerHTML = '<div class="meta">No usage data yet.</div>';
+        return;
+      }
+      const w = 520, h = 160, padL = 34, padR = 10, padT = 12, padB = 24;
+      const plotW = w - padL - padR, plotH = h - padT - padB;
+      const maxVal = Math.max(1, ...series.map((b) => b.count));
+      const bw = Math.max(4, plotW / series.length - 3);
+      const bars = series.map((b, i) => {
+        const x = padL + i * (plotW / series.length) + 1.5;
+        const barH = (b.count / maxVal) * plotH;
+        const errH = (b.errorCount / maxVal) * plotH;
+        const y = padT + plotH - barH;
+        const showLabel = series.length <= 12 || i % Math.ceil(series.length / 8) === 0;
+        return \`
+          <rect x="\${x.toFixed(1)}" y="\${y.toFixed(1)}" width="\${bw.toFixed(1)}" height="\${Math.max(1, barH).toFixed(1)}" rx="2" fill="#58a6ff" opacity="0.85">
+            <title>\${esc(b.label)}: \${b.count} reqs (\${b.errorCount} errs)</title>
+          </rect>
+          \${b.errorCount > 0 ? '<rect x="' + x.toFixed(1) + '" y="' + (padT + plotH - errH).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + Math.max(2, errH).toFixed(1) + '" rx="2" fill="#f85149"></rect>' : ""}
+          \${showLabel ? '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (h - 6) + '" text-anchor="middle" fill="#8b949e" font-size="10">' + esc(b.label) + '</text>' : ""}
+        \`;
+      }).join("");
+      box.innerHTML = \`
+        <svg viewBox="0 0 \${w} \${h}">
+          <line x1="\${padL}" y1="\${padT + plotH}" x2="\${w - padR}" y2="\${padT + plotH}" stroke="#30363d" />
+          <text x="\${padL - 4}" y="\${padT + 8}" text-anchor="end" fill="#8b949e" font-size="10">\${maxVal}</text>
+          <text x="\${padL - 4}" y="\${padT + plotH}" text-anchor="end" fill="#8b949e" font-size="10">0</text>
+          \${bars}
+        </svg>
+      \`;
+    }
+
+    function renderLatencyChart(series) {
+      const box = $("#chart-latency");
+      if (!series || !series.length) {
+        box.innerHTML = '<div class="meta">No latency data yet.</div>';
+        return;
+      }
+      const w = 520, h = 160, padL = 40, padR = 10, padT = 12, padB = 24;
+      const plotW = w - padL - padR, plotH = h - padT - padB;
+      const maxMs = Math.max(1, ...series.map((b) => Math.max(b.avgLatencyMs, b.p95LatencyMs)));
+      const stepX = series.length > 1 ? plotW / (series.length - 1) : plotW;
+      const avgPts = series.map((b, i) => (padL + i * stepX).toFixed(1) + "," + (padT + plotH - (b.avgLatencyMs / maxMs) * plotH).toFixed(1)).join(" ");
+      const p95Pts = series.map((b, i) => (padL + i * stepX).toFixed(1) + "," + (padT + plotH - (b.p95LatencyMs / maxMs) * plotH).toFixed(1)).join(" ");
+      const labels = series.map((b, i) => {
+        const show = series.length <= 12 || i % Math.ceil(series.length / 8) === 0;
+        return show ? '<text x="' + (padL + i * stepX).toFixed(1) + '" y="' + (h - 6) + '" text-anchor="middle" fill="#8b949e" font-size="10">' + esc(b.label) + '</text>' : "";
+      }).join("");
+      box.innerHTML = \`
+        <svg viewBox="0 0 \${w} \${h}">
+          <line x1="\${padL}" y1="\${padT + plotH}" x2="\${w - padR}" y2="\${padT + plotH}" stroke="#30363d" />
+          <text x="\${padL - 4}" y="\${padT + 8}" text-anchor="end" fill="#8b949e" font-size="10">\${Math.round(maxMs)}ms</text>
+          <text x="\${padL - 4}" y="\${padT + plotH}" text-anchor="end" fill="#8b949e" font-size="10">0</text>
+          <polyline fill="none" stroke="#d29922" stroke-width="1.8" stroke-dasharray="4 2" points="\${p95Pts}" />
+          <polyline fill="none" stroke="#3fb950" stroke-width="2" points="\${avgPts}" />
+          \${labels}
+        </svg>
+        <div class="meta" style="margin-top:4px;"><span style="color:#3fb950;">━ Avg</span> &nbsp; <span style="color:#d29922;">┅ P95</span></div>
+      \`;
+    }
+
+    async function loadMetrics() {
+      const m = await api("/api/metrics?window=" + encodeURIComponent(activeMetricWindow));
+      $("#metric-window-label").textContent = m.window;
+      $("#metric-total").textContent = String(m.totalRequests);
+      $("#metric-err-rate").textContent = m.errorRate.toFixed(1) + "%";
+      $("#metric-avg-ms").textContent = m.avgLatencyMs.toFixed(1) + " ms";
+      $("#metric-p95-ms").textContent = m.p95LatencyMs.toFixed(1) + " ms";
+      $("#metric-p99-meta").textContent = "p50: " + m.p50LatencyMs + "ms · p99: " + m.p99LatencyMs + "ms";
+      $("#metric-retention-meta").textContent =
+        m.retention.retentionDays + "d retention · " + m.retention.fileCount + " file(s) (" + fmtBytes(m.retention.totalBytes) + ")";
+      renderUsageChart(m.timeSeries);
+      renderLatencyChart(m.timeSeries);
+
+      const opsEl = $("#top-ops-table");
+      if (!m.topOperations || !m.topOperations.length) {
+        opsEl.innerHTML = '<div class="meta" style="margin-top:8px;">No operations recorded in this window yet.</div>';
+      } else {
+        opsEl.innerHTML = \`
+          <table class="data-table">
+            <thead><tr><th>Operation</th><th>Count</th><th>Err</th><th>Avg</th><th>P95</th></tr></thead>
+            <tbody>
+              \${m.topOperations.map((o) => \`
+                <tr>
+                  <td><span class="tag">\${esc(o.kind)}</span> \${esc(o.name)}</td>
+                  <td>\${o.count}</td>
+                  <td style="color:\${o.errorCount > 0 ? "var(--danger)" : "var(--muted)"};">\${o.errorCount}</td>
+                  <td>\${o.avgLatencyMs}ms</td>
+                  <td>\${o.p95LatencyMs}ms</td>
+                </tr>
+              \`).join("")}
+            </tbody>
+          </table>
+        \`;
+      }
+    }
+
+    $$("[data-window]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeMetricWindow = btn.dataset.window;
+        $$("[data-window]").forEach((b) => b.classList.toggle("active", b === btn));
+        loadMetrics().catch((err) => toast(err.message, "error"));
+      });
+    });
+    $("#btn-refresh-metrics").addEventListener("click", () => loadMetrics().catch((err) => toast(err.message, "error")));
+
+    async function loadLogs() {
+      const params = new URLSearchParams();
+      const level = $("#log-level").value;
+      const source = $("#log-source").value.trim();
+      const search = $("#log-search").value.trim();
+      if (level) params.set("level", level);
+      if (source) params.set("source", source);
+      if (search) params.set("search", search);
+      params.set("limit", "150");
+      const { logs, retention } = await api("/api/logs?" + params.toString());
+      $("#logs-retention-badge").textContent =
+        retention.retentionDays + "d retention · " + retention.fileCount + " file(s) (" + fmtBytes(retention.totalBytes) + ")";
+      const list = $("#logs-list");
+      if (!logs || !logs.length) {
+        list.innerHTML = '<div class="meta" style="padding:14px;">No matching log records.</div>';
+        return;
+      }
+      list.innerHTML = logs.map((r) => \`
+        <div class="log-row">
+          <span class="meta">\${esc(new Date(r.ts).toLocaleString())}</span>
+          <span class="lvl \${esc(r.level)}">\${esc(r.level)}</span>
+          <span class="meta">\${esc(r.source)}</span>
+          <span>\${esc(r.message)}</span>
+          <span class="meta" style="text-align:right;">\${r.durationMs !== undefined ? r.durationMs + "ms" : ""}</span>
+        </div>
+      \`).join("");
+    }
+
+    $("#btn-logs-refresh").addEventListener("click", () => loadLogs().catch((err) => toast(err.message, "error")));
+    $("#log-level").addEventListener("change", () => loadLogs().catch((err) => toast(err.message, "error")));
+    $("#log-search").addEventListener("keydown", (e) => { if (e.key === "Enter") loadLogs().catch((err) => toast(err.message, "error")); });
+    $("#btn-prune-obs").addEventListener("click", async () => {
+      try {
+        const r = await api("/api/observability/prune", { method: "POST", body: "{}" });
+        toast("Cleanup done: removed " + r.prunedLogFiles + " log & " + r.prunedMetricFiles + " metric expired files");
+        await Promise.all([loadLogs(), loadMetrics()]);
+      } catch (err) { toast(err.message, "error"); }
+    });
+
+    async function loadSecretKbStatus() {
+      const s = await api("/api/secret-kb/status");
+      const badge = $("#secret-status-badge");
+      const dashStat = $("#stat-secret-kb");
+      const lockBtn = $("#btn-secret-lock");
+      const initCard = $("#secret-init-card");
+      const unlockCard = $("#secret-unlock-card");
+      const unlockedArea = $("#secret-unlocked-area");
+
+      if (!s.initialized) {
+        badge.textContent = "Not initialized";
+        badge.className = "badge";
+        dashStat.textContent = "Unset";
+        lockBtn.style.display = "none";
+        initCard.style.display = "block";
+        unlockCard.style.display = "none";
+        unlockedArea.style.display = "none";
+      } else if (!s.unlocked) {
+        badge.textContent = "Locked (" + s.entryCount + ")";
+        badge.className = "badge warn";
+        dashStat.textContent = "Locked (" + s.entryCount + ")";
+        lockBtn.style.display = "none";
+        initCard.style.display = "none";
+        unlockCard.style.display = "block";
+        unlockedArea.style.display = "none";
+        $("#secret-locked-meta").textContent = s.entryCount + " encrypted entry(s) stored in ~/.tsuyoihub/secret-kb/. Enter password to unlock.";
+      } else {
+        badge.textContent = "Unlocked (" + s.entryCount + ")";
+        badge.className = "badge ok";
+        dashStat.textContent = "Unlocked (" + s.entryCount + ")";
+        lockBtn.style.display = "inline-block";
+        initCard.style.display = "none";
+        unlockCard.style.display = "none";
+        unlockedArea.style.display = "block";
+        $("#secret-expiry-meta").textContent = s.expiresAt
+          ? "Auto-locks at " + new Date(s.expiresAt).toLocaleTimeString()
+          : "Auto-lock disabled";
+        await loadSecretKbEntries();
+      }
+      return s;
+    }
+
+    async function loadSecretKbEntries() {
+      const q = $("#secret-query").value.trim();
+      const scope = $("#secret-scope").value.trim();
+      const params = new URLSearchParams();
+      if (q) params.set("q", q);
+      if (scope) params.set("scope", scope);
+      const { results } = await api("/api/secret-kb/search?" + params.toString());
+      const list = $("#secret-list");
+      if (!results.length) {
+        list.innerHTML = '<div class="meta">No encrypted entries yet.</div>';
+        return;
+      }
+      list.innerHTML = results.map(({ entry }) => \`
+        <div class="item">
+          <div class="item-head">
+            <span class="item-title">\${esc(entry.title)}</span>
+            <div class="row">
+              <span class="badge ok">\${esc(entry.scope)}</span>
+              <button class="btn secondary sm" data-edit-secret="\${esc(entry.id)}">Edit</button>
+              <button class="btn danger sm" data-del-secret="\${esc(entry.id)}">Delete</button>
+            </div>
+          </div>
+          <div class="meta">id: \${esc(entry.id)}\${entry.summary ? " · " + esc(entry.summary) : ""}</div>
+          <div class="tags">\${(entry.tags || []).map((t) => '<span class="tag">' + esc(t) + '</span>').join("")}</div>
+          <pre class="code">\${esc(entry.content.slice(0, 320))}\${entry.content.length > 320 ? "\\n..." : ""}</pre>
+        </div>
+      \`).join("");
+
+      const byId = new Map(results.map((r) => [r.entry.id, r.entry]));
+      list.querySelectorAll("[data-edit-secret]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const entry = byId.get(btn.dataset.editSecret);
+          if (!entry) return;
+          const f = $("#secret-form");
+          f.id.value = entry.id;
+          f.title.value = entry.title;
+          f.summary.value = entry.summary || "";
+          f.scope.value = entry.scope;
+          f.tags.value = (entry.tags || []).join(", ");
+          f.content.value = entry.content;
+        });
+      });
+      list.querySelectorAll("[data-del-secret]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            await api("/api/secret-kb/" + encodeURIComponent(btn.dataset.delSecret), { method: "DELETE" });
+            toast("Deleted secret entry");
+            await loadSecretKbStatus();
+          } catch (err) { toast(err.message, "error"); }
+        });
+      });
+    }
+
+    $("#secret-init-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      if (f.password.value !== f.confirm.value) {
+        toast("Passwords do not match", "error");
+        return;
+      }
+      try {
+        await api("/api/secret-kb/init", {
+          method: "POST",
+          body: JSON.stringify({
+            password: f.password.value,
+            autoLockMinutes: Number(f.autoLockMinutes.value) || 0,
+          }),
+        });
+        f.reset();
+        toast("Secret KB initialized & unlocked");
+        await loadSecretKbStatus();
+      } catch (err) { toast(err.message, "error"); }
+    });
+
+    $("#secret-unlock-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      try {
+        await api("/api/secret-kb/unlock", {
+          method: "POST",
+          body: JSON.stringify({
+            password: f.password.value,
+            autoLockMinutes: Number(f.autoLockMinutes.value) || 0,
+          }),
+        });
+        f.password.value = "";
+        toast("Secret KB unlocked");
+        await loadSecretKbStatus();
+      } catch (err) { toast(err.message, "error"); }
+    });
+
+    $("#btn-secret-lock").addEventListener("click", async () => {
+      try {
+        await api("/api/secret-kb/lock", { method: "POST", body: "{}" });
+        $("#secret-list").innerHTML = "";
+        $("#secret-form").reset();
+        toast("Secret KB locked");
+        await loadSecretKbStatus();
+      } catch (err) { toast(err.message, "error"); }
+    });
+
+    $("#btn-toggle-chpw").addEventListener("click", () => {
+      const card = $("#secret-chpw-card");
+      card.style.display = card.style.display === "none" ? "block" : "none";
+    });
+
+    $("#secret-chpw-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      try {
+        await api("/api/secret-kb/change-password", {
+          method: "POST",
+          body: JSON.stringify({
+            currentPassword: f.currentPassword.value,
+            newPassword: f.newPassword.value,
+          }),
+        });
+        f.reset();
+        $("#secret-chpw-card").style.display = "none";
+        toast("Master password updated & entries re-encrypted");
+      } catch (err) { toast(err.message, "error"); }
+    });
+
+    $("#secret-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      try {
+        const body = {
+          title: f.title.value.trim(),
+          summary: f.summary.value.trim(),
+          scope: f.scope.value.trim() || "global",
+          tags: f.tags.value.split(",").map((s) => s.trim()).filter(Boolean),
+          content: f.content.value,
+        };
+        if (f.id.value.trim()) body.id = f.id.value.trim();
+        await api("/api/secret-kb/upsert", { method: "POST", body: JSON.stringify(body) });
+        toast("Secret KB entry encrypted & saved");
+        f.reset();
+        f.scope.value = "global";
+        await loadSecretKbStatus();
+      } catch (err) { toast(err.message, "error"); }
+    });
+    $("#btn-reset-secret").addEventListener("click", () => { $("#secret-form").reset(); $("#secret-form").scope.value = "global"; });
+    $("#btn-secret-search").addEventListener("click", () => loadSecretKbEntries().catch((err) => toast(err.message, "error")));
+    $("#secret-query").addEventListener("keydown", (e) => { if (e.key === "Enter") loadSecretKbEntries().catch((err) => toast(err.message, "error")); });
+
     function connectSse() {
       const es = new EventSource("/events");
       es.addEventListener("ready", () => { $("#sse-status").textContent = "connected"; });
@@ -763,9 +1300,9 @@ export function renderManagementUiHtml(): string {
 
     (async function init() {
       const hash = location.hash.replace("#", "");
-      if (["overview", "memory", "kb", "bus", "settings"].includes(hash)) switchTab(hash);
+      if (["overview", "memory", "kb", "secret-kb", "bus", "logs", "settings"].includes(hash)) switchTab(hash);
       try {
-        await Promise.all([loadSettings(), loadMemory(), loadKb(), loadBus()]);
+        await Promise.all([loadSettings(), loadMemory(), loadKb(), loadBus(), loadSecretKbStatus(), loadMetrics(), loadLogs()]);
         connectSse();
       } catch (err) {
         toast("Failed to load hub data: " + err.message, "error");

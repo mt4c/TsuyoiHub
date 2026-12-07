@@ -5,8 +5,10 @@ A local, provider-agnostic hub for AI agents featuring a shared knowledge base, 
 ## Core Capabilities
 
 - **Knowledge Base (`src/domains/kb`)**: Store knowledge gained in agent sessions and retrieve it when needed.
+- **Secret Knowledge Base (`src/domains/secret-kb`)**: Password-protected, AES-256-GCM encrypted vault (`~/.tsuyoihub/secret-kb/`) with in-memory `:memory:` SQLite FTS5 search while unlocked, idle auto-lock, and Git-portable ciphertext.
 - **Common Init Memory (`src/domains/memory`)**: Shared memory loaded by agents during initialization so they follow consistent patterns for specific jobs.
 - **Agent Service Bus (`src/domains/bus`)**: Local coordination bus allowing different agents to discover each other and cooperate.
+- **Dashboard Metrics & Auto-Rotating Logs (`src/observability`)**: Usage and latency metrics (`p50`/`p95`/`p99`, charts, top operations) plus structured logs with daily/size rotation and automatic 30-day deletion.
 
 ## Architecture
 
@@ -79,6 +81,16 @@ tsuyoi memory init --repo my-repo --role code-review
 tsuyoi kb upsert --title "Windows Paths" --content "Always use node:path." --tag windows --scope global
 tsuyoi kb search "windows path" --tag windows
 
+# Secret Knowledge Base (AES-256-GCM encrypted at rest)
+tsuyoi secret status
+tsuyoi secret init --password "<passphrase>"
+tsuyoi secret upsert --title "Prod API Token" --content "..." --password "<passphrase>"
+tsuyoi secret search "prod" --password "<passphrase>"
+
+# Metrics & Logs (auto-rotated, 30-day automatic deletion)
+tsuyoi metrics --window 24h
+tsuyoi logs --level info --limit 50
+
 # Agent Service Bus
 tsuyoi bus register --agent worker-1 --name "Worker 1" --role coder --repo my-repo
 tsuyoi bus send --topic handoff --from worker-1 --to reviewer-1 --payload '{"pr":42}'
@@ -90,7 +102,7 @@ tsuyoi bus task complete <taskId> --agent reviewer-1 --summary "Looks good"
 
 ## Portability & Sync Across Machines
 
-TsuyoiHub separates portable data (`config.yaml`, `memory/`, `kb/`) from machine-local state (`local.yaml`, `state.db*`, `run/`) so `~/.tsuyoihub/` can be managed directly as a Git repository or copied cleanly to another machine.
+TsuyoiHub separates portable data (`config.yaml`, `memory/`, `kb/`, `secret-kb/`) from machine-local state (`local.yaml`, `state.db*`, `run/`, `logs/`, `metrics/`) so `~/.tsuyoihub/` can be managed directly as a Git repository or copied cleanly to another machine.
 
 ### Option 1: Keep `~/.tsuyoihub` as a Git repo
 

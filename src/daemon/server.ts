@@ -3,6 +3,7 @@ import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
   saveLocalConfig,
@@ -11,6 +12,12 @@ import {
 } from "../config/config.js";
 import type { BusTaskStatus } from "../domains/bus/index.js";
 import type { MemoryScope } from "../domains/memory/index.js";
+import { SecretKbAuthError, SecretKbLockedError } from "../domains/secret-kb/index.js";
+import {
+  normalizeMetricsWindow,
+  type LogLevel,
+  type MetricKind,
+} from "../observability/index.js";
 import { createTsuyoiMcpServer } from "../mcp/server.js";
 import { TsuyoiHubRuntime } from "../runtime.js";
 import {
@@ -77,6 +84,24 @@ function tokensEqual(expected: string, provided: string): boolean {
     return false;
   }
   return crypto.timingSafeEqual(a, b);
+}
+
+function classifyRequestMetric(pathname: string): { kind: MetricKind; normalizedPath: string } {
+  const normalizedPath = pathname
+    .replace(/^\/api\/kb\/[^/]+$/, "/api/kb/:id")
+    .replace(/^\/api\/secret-kb\/[^/]+$/, (m) =>
+      ["/api/secret-kb/status", "/api/secret-kb/init", "/api/secret-kb/unlock", "/api/secret-kb/lock", "/api/secret-kb/search", "/api/secret-kb/upsert", "/api/secret-kb/change-password"].includes(m)
+        ? m
+        : "/api/secret-kb/:id",
+    )
+    .replace(/^\/api\/bus\/tasks\/[^/]+\/(claim|complete)$/, "/api/bus/tasks/:id/$1");
+
+  if (pathname === "/mcp") return { kind: "mcp", normalizedPath };
+  if (pathname.startsWith("/api/secret-kb")) return { kind: "secret_kb", normalizedPath };
+  if (pathname.startsWith("/api/kb")) return { kind: "kb", normalizedPath };
+  if (pathname.startsWith("/api/memory")) return { kind: "memory", normalizedPath };
+  if (pathname.startsWith("/api/bus")) return { kind: "bus", normalizedPath };
+  return { kind: "http", normalizedPath };
 }
 
 export class TsuyoiDaemon implements HubDaemon {
@@ -167,9 +192,52 @@ export class TsuyoiDaemon implements HubDaemon {
 
   private createHttpServer(): http.Server {
     return http.createServer((req, res) => {
+      const startedAt = performance.now();
+      const method = (req.method ?? "GET").toUpperCase();
+      let pathname = "/";
+      try {
+        pathname = new URL(req.url ?? "/", `http://${this.host}:${this.actualPort}`).pathname;
+      } catch {
+        pathname = req.url ?? "/";
+      }
+
+      if (pathname !== "/events") {
+        res.once("finish", () => {
+          const durationMs = performance.now() - startedAt;
+          const statusCode = res.statusCode;
+          const { kind, normalizedPath } = classifyRequestMetric(pathname);
+          this.runtime.observability.metrics.record({
+            kind,
+            name: `${method} ${normalizedPath}`,
+            method,
+            statusCode,
+            ok: statusCode < 400,
+            durationMs,
+          });
+          if (!(method === "GET" && (pathname === "/api/logs" || pathname === "/api/metrics"))) {
+            const level: LogLevel =
+              statusCode >= 500 ? "error" : statusCode >= 400 ? "warn" : "info";
+            this.runtime.observability.logger.log({
+              level,
+              source: "http",
+              message: `${method} ${normalizedPath} -> ${statusCode}`,
+              method,
+              path: normalizedPath,
+              statusCode,
+              durationMs,
+            });
+          }
+        });
+      }
+
       void this.handleRequest(req, res).catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        this.runtime.observability.logger.error("http", `Unhandled error on ${method} ${pathname}: ${message}`, {
+          method,
+          path: pathname,
+          statusCode: 500,
+        });
         if (!res.headersSent) {
-          const message = err instanceof Error ? err.message : String(err);
           sendJson(res, 500, { error: message });
         }
       });
@@ -457,7 +525,210 @@ export class TsuyoiDaemon implements HubDaemon {
         ...(tags.length > 0 ? { tags } : {}),
         ...(limit !== undefined && Number.isFinite(limit) && limit > 0 ? { limit } : {}),
       });
+      if (text.trim().length > 0) {
+        for (const item of results.slice(0, 5)) {
+          this.runtime.observability.metrics.record({
+            kind: "kb",
+            name: "kb.hit",
+            ok: true,
+            durationMs: 0,
+            resourceId: item.entry.id,
+            resourceTitle: item.entry.title,
+          });
+        }
+      }
       sendJson(res, 200, { results });
+      return;
+    }
+
+    // --- Secret KB (password-protected AES-256-GCM vault) ---
+    if (method === "GET" && pathname === "/api/secret-kb/status") {
+      sendJson(res, 200, this.runtime.secretKb.getStatus());
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/secret-kb/init") {
+      const body = (await readJsonBody(req)) as Record<string, unknown>;
+      if (typeof body["password"] !== "string") {
+        sendJson(res, 400, { error: "password string is required" });
+        return;
+      }
+      try {
+        const autoLockMinutes =
+          typeof body["autoLockMinutes"] === "number" ? body["autoLockMinutes"] : undefined;
+        const status = await this.runtime.secretKb.initialize(body["password"], {
+          ...(autoLockMinutes !== undefined ? { autoLockMinutes } : {}),
+        });
+        this.runtime.observability.logger.info("secret-kb", "Secret KB vault initialized and unlocked");
+        sendJson(res, 200, status);
+      } catch (err) {
+        sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/secret-kb/unlock") {
+      const body = (await readJsonBody(req)) as Record<string, unknown>;
+      if (typeof body["password"] !== "string") {
+        sendJson(res, 400, { error: "password string is required" });
+        return;
+      }
+      try {
+        const autoLockMinutes =
+          typeof body["autoLockMinutes"] === "number" ? body["autoLockMinutes"] : undefined;
+        const status = await this.runtime.secretKb.unlock(body["password"], {
+          ...(autoLockMinutes !== undefined ? { autoLockMinutes } : {}),
+        });
+        this.runtime.observability.logger.info("secret-kb", "Secret KB unlocked");
+        sendJson(res, 200, status);
+      } catch (err) {
+        if (err instanceof SecretKbAuthError) {
+          this.runtime.observability.logger.warn("secret-kb", "Failed Secret KB unlock attempt");
+          sendJson(res, 401, { error: err.message });
+          return;
+        }
+        sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/secret-kb/lock") {
+      const status = this.runtime.secretKb.lock();
+      this.runtime.observability.logger.info("secret-kb", "Secret KB locked");
+      sendJson(res, 200, status);
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/secret-kb/change-password") {
+      const body = (await readJsonBody(req)) as Record<string, unknown>;
+      if (typeof body["currentPassword"] !== "string" || typeof body["newPassword"] !== "string") {
+        sendJson(res, 400, { error: "currentPassword and newPassword strings are required" });
+        return;
+      }
+      try {
+        const status = await this.runtime.secretKb.changePassword(
+          body["currentPassword"],
+          body["newPassword"],
+        );
+        this.runtime.observability.logger.info("secret-kb", "Secret KB password changed");
+        sendJson(res, 200, status);
+      } catch (err) {
+        if (err instanceof SecretKbAuthError) {
+          sendJson(res, 401, { error: err.message });
+          return;
+        }
+        sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/secret-kb/search") {
+      const text = url.searchParams.get("q") ?? "";
+      const scope = url.searchParams.get("scope") ?? undefined;
+      const tags = url.searchParams.getAll("tag").filter(Boolean);
+      const limitParam = url.searchParams.get("limit");
+      const limit = limitParam ? Number.parseInt(limitParam, 10) : undefined;
+      try {
+        const results = await this.runtime.secretKb.search({
+          text,
+          ...(scope !== undefined ? { scope } : {}),
+          ...(tags.length > 0 ? { tags } : {}),
+          ...(limit !== undefined && Number.isFinite(limit) && limit > 0 ? { limit } : {}),
+        });
+        sendJson(res, 200, { results });
+      } catch (err) {
+        if (err instanceof SecretKbLockedError) {
+          sendJson(res, 423, { locked: true, error: err.message });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/secret-kb/upsert") {
+      const body = (await readJsonBody(req)) as Record<string, unknown>;
+      if (typeof body["title"] !== "string" || typeof body["content"] !== "string") {
+        sendJson(res, 400, { error: "title and content strings are required" });
+        return;
+      }
+      try {
+        const entry = await this.runtime.secretKb.upsert({
+          ...(typeof body["id"] === "string" ? { id: body["id"] } : {}),
+          title: body["title"],
+          content: body["content"],
+          ...(typeof body["summary"] === "string" ? { summary: body["summary"] } : {}),
+          ...(typeof body["scope"] === "string" ? { scope: body["scope"] } : {}),
+          ...(Array.isArray(body["tags"])
+            ? { tags: body["tags"].filter((t): t is string => typeof t === "string") }
+            : {}),
+          ...(typeof body["sourceAgent"] === "string" ? { sourceAgent: body["sourceAgent"] } : {}),
+        });
+        sendJson(res, 200, entry);
+      } catch (err) {
+        if (err instanceof SecretKbLockedError) {
+          sendJson(res, 423, { locked: true, error: err.message });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    const secretKbDeleteMatch = /^\/api\/secret-kb\/([^/]+)$/.exec(pathname);
+    if (method === "DELETE" && secretKbDeleteMatch?.[1]) {
+      const id = decodeURIComponent(secretKbDeleteMatch[1]);
+      try {
+        const deleted = await this.runtime.secretKb.remove(id);
+        sendJson(res, deleted ? 200 : 404, { deleted, id });
+      } catch (err) {
+        if (err instanceof SecretKbLockedError) {
+          sendJson(res, 423, { locked: true, error: err.message });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    // --- Observability: Usage/Latency Metrics & Auto-Rotating Logs ---
+    if (method === "GET" && pathname === "/api/metrics") {
+      const window = normalizeMetricsWindow(url.searchParams.get("window"));
+      const summary = this.runtime.observability.metrics.getSummary(window);
+      sendJson(res, 200, summary);
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/logs") {
+      const rawLevel = url.searchParams.get("level");
+      const level: LogLevel | undefined =
+        rawLevel === "debug" || rawLevel === "info" || rawLevel === "warn" || rawLevel === "error"
+          ? rawLevel
+          : undefined;
+      const source = url.searchParams.get("source") ?? undefined;
+      const search = url.searchParams.get("search") ?? undefined;
+      const limitParam = url.searchParams.get("limit");
+      const limit = limitParam ? Number.parseInt(limitParam, 10) : 100;
+      const logs = this.runtime.observability.logger.queryLogs({
+        ...(level !== undefined ? { level } : {}),
+        ...(source !== undefined && source.length > 0 ? { source } : {}),
+        ...(search !== undefined && search.length > 0 ? { search } : {}),
+        ...(Number.isFinite(limit) && limit > 0 ? { limit } : {}),
+      });
+      sendJson(res, 200, {
+        logs,
+        retention: this.runtime.observability.logger.getRetentionStats(),
+      });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/observability/prune") {
+      const result = this.runtime.observability.pruneNow();
+      this.runtime.observability.logger.info(
+        "observability",
+        `Retention prune ran (deleted ${result.prunedLogFiles} log files, ${result.prunedMetricFiles} metric files)`,
+      );
+      sendJson(res, 200, result);
       return;
     }
 
@@ -656,6 +927,10 @@ export class TsuyoiDaemon implements HubDaemon {
     this.actualPort = address.port;
     this.server = server;
     this.writeMetadata();
+    this.runtime.observability.logger.info(
+      "daemon",
+      `TsuyoiHub daemon listening on http://${this.host}:${this.actualPort}/`,
+    );
 
     if (this.trayEnabled) {
       this.tray = this.trayFactory({

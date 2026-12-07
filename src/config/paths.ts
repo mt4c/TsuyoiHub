@@ -11,6 +11,8 @@ export interface HubPaths {
   readonly memoryDir: string;
   /** Markdown + YAML frontmatter documents for the shared knowledge base. */
   readonly kbDir: string;
+  /** Encrypted secret knowledge base vault and entry files (safe to commit to Git). */
+  readonly secretKbDir: string;
   /** Portable, non-secret hub configuration (safe to commit to Git). */
   readonly configPath: string;
   /** Machine-local overrides and daemon bearer token (gitignored). */
@@ -19,6 +21,10 @@ export interface HubPaths {
   readonly dbPath: string;
   /** Daemon runtime metadata (port, pid, lock, gitignored). */
   readonly runtimeDir: string;
+  /** Auto-rotated daily log files with 30-day retention (gitignored). */
+  readonly logsDir: string;
+  /** Auto-rotated daily usage and latency metric files with 30-day retention (gitignored). */
+  readonly metricsDir: string;
 }
 
 export interface ResolveHubPathsOptions {
@@ -40,9 +46,12 @@ export function resolveHubPaths(options: ResolveHubPathsOptions = {}): HubPaths 
     root,
     memoryDir: path.join(root, "memory"),
     kbDir: path.join(root, "kb"),
+    secretKbDir: path.join(root, "secret-kb"),
     configPath: path.join(root, "config.yaml"),
     localConfigPath: path.join(root, "local.yaml"),
     dbPath: path.join(root, "state.db"),
     runtimeDir: path.join(root, "run"),
+    logsDir: path.join(root, "logs"),
+    metricsDir: path.join(root, "metrics"),
   };
 }

@@ -6,6 +6,7 @@ import { loadEffectiveConfig, resolveHubPaths, saveLocalConfig, savePortableConf
 import { TsuyoiDaemon } from "../daemon/index.js";
 import type { BusTaskStatus } from "../domains/bus/index.js";
 import { createStdioMcpServer } from "../mcp/index.js";
+import { normalizeMetricsWindow, type LogLevel } from "../observability/index.js";
 import { TsuyoiHubRuntime } from "../runtime.js";
 import { exportHub, importHub, initHub } from "../storage/index.js";
 import { linkAgentFile } from "./link-agent.js";
@@ -43,6 +44,13 @@ function formatHelp(): string {
     "  memory init [--repo <name>] [--role <name>] [--json]   Load common init memory",
     "  kb search <query> [--tag <t>] [--scope <s>] [--limit <n>]",
     "  kb upsert --title <t> --content <c> [--id <id>] [--scope <s>] [--tag <t>] [--summary <s>] [--agent <a>]",
+    "  secret status                                     Show Secret KB vault status",
+    "  secret init --password <pw>                       Initialize encrypted Secret KB vault",
+    "  secret search <query> --password <pw> [--scope <s>] [--tag <t>] [--limit <n>]",
+    "  secret upsert --password <pw> --title <t> --content <c> [--id <id>] [--scope <s>] [--tag <t>]",
+    "  secret delete <id> --password <pw>                Delete a Secret KB entry",
+    "  logs [--level <debug|info|warn|error>] [--source <s>] [--search <q>] [--limit <n>]",
+    "  metrics [--window <1h|24h|7d|30d>]                Show usage & latency metrics summary",
     "  bus register --agent <id> --name <n> [--role <r>] [--repo <r>] [--capability <c>]",
     "  bus agents                                        List registered agents",
     "  bus send --topic <t> --from <id> --payload <val> [--to <id>]",
@@ -607,6 +615,244 @@ export async function runCli(argv: readonly string[], options: RunCliOptions = {
         }
 
         throw new Error(`Unknown bus subcommand: ${subcommand ?? "(missing)"}. Expected: register, agents, send, poll, task`);
+      } finally {
+        await runtime.close();
+      }
+    }
+
+    if (command === "secret") {
+      const [subcommand, ...subArgs] = rest;
+      const runtime = new TsuyoiHubRuntime({ paths });
+      await runtime.open();
+      try {
+        const resolvePassword = (explicit: string | undefined): string => {
+          const envPw = (options.env ?? process.env)["TSUYOIHUB_SECRET_PASSWORD"];
+          const pw = explicit ?? envPw;
+          if (!pw) {
+            throw new Error("Password required: pass --password <pw> or set TSUYOIHUB_SECRET_PASSWORD");
+          }
+          return pw;
+        };
+
+        if (!subcommand || subcommand === "status") {
+          io.stdout(JSON.stringify(runtime.secretKb.getStatus(), null, 2));
+          return 0;
+        }
+
+        if (subcommand === "init") {
+          let password: string | undefined;
+          for (let i = 0; i < subArgs.length; i++) {
+            const arg = subArgs[i]!;
+            if (arg === "--password") {
+              const parsed = requireOptionValue(subArgs, i, "--password");
+              password = parsed.value;
+              i = parsed.nextIndex;
+            } else {
+              throw new Error(`Unknown option for secret init: ${arg}`);
+            }
+          }
+          const status = await runtime.secretKb.initialize(resolvePassword(password));
+          io.stdout(JSON.stringify(status, null, 2));
+          return 0;
+        }
+
+        if (subcommand === "search") {
+          let password: string | undefined;
+          let scope: string | undefined;
+          let limit: number | undefined;
+          const tags: string[] = [];
+          const queryParts: string[] = [];
+          for (let i = 0; i < subArgs.length; i++) {
+            const arg = subArgs[i]!;
+            if (arg === "--password") {
+              const parsed = requireOptionValue(subArgs, i, "--password");
+              password = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--scope") {
+              const parsed = requireOptionValue(subArgs, i, "--scope");
+              scope = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--tag") {
+              const parsed = requireOptionValue(subArgs, i, "--tag");
+              tags.push(parsed.value);
+              i = parsed.nextIndex;
+            } else if (arg === "--limit") {
+              const parsed = requireOptionValue(subArgs, i, "--limit");
+              limit = Number.parseInt(parsed.value, 10);
+              i = parsed.nextIndex;
+            } else if (arg.startsWith("-")) {
+              throw new Error(`Unknown option for secret search: ${arg}`);
+            } else {
+              queryParts.push(arg);
+            }
+          }
+          await runtime.secretKb.unlock(resolvePassword(password));
+          const results = await runtime.secretKb.search({
+            text: queryParts.join(" "),
+            ...(scope !== undefined ? { scope } : {}),
+            ...(tags.length > 0 ? { tags } : {}),
+            ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
+          });
+          io.stdout(JSON.stringify({ results }, null, 2));
+          return 0;
+        }
+
+        if (subcommand === "upsert") {
+          let password: string | undefined;
+          let id: string | undefined;
+          let title: string | undefined;
+          let content: string | undefined;
+          let summary: string | undefined;
+          let scope: string | undefined;
+          const tags: string[] = [];
+          for (let i = 0; i < subArgs.length; i++) {
+            const arg = subArgs[i]!;
+            if (arg === "--password") {
+              const parsed = requireOptionValue(subArgs, i, "--password");
+              password = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--id") {
+              const parsed = requireOptionValue(subArgs, i, "--id");
+              id = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--title") {
+              const parsed = requireOptionValue(subArgs, i, "--title");
+              title = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--content") {
+              const parsed = requireOptionValue(subArgs, i, "--content");
+              content = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--summary") {
+              const parsed = requireOptionValue(subArgs, i, "--summary");
+              summary = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--scope") {
+              const parsed = requireOptionValue(subArgs, i, "--scope");
+              scope = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--tag") {
+              const parsed = requireOptionValue(subArgs, i, "--tag");
+              tags.push(parsed.value);
+              i = parsed.nextIndex;
+            } else {
+              throw new Error(`Unknown option for secret upsert: ${arg}`);
+            }
+          }
+          if (!title || content === undefined) {
+            throw new Error("secret upsert requires --title and --content");
+          }
+          await runtime.secretKb.unlock(resolvePassword(password));
+          const entry = await runtime.secretKb.upsert({
+            ...(id !== undefined ? { id } : {}),
+            title,
+            content,
+            ...(summary !== undefined ? { summary } : {}),
+            ...(scope !== undefined ? { scope } : {}),
+            ...(tags.length > 0 ? { tags } : {}),
+          });
+          io.stdout(JSON.stringify(entry, null, 2));
+          return 0;
+        }
+
+        if (subcommand === "delete") {
+          const id = subArgs[0];
+          let password: string | undefined;
+          for (let i = 1; i < subArgs.length; i++) {
+            const arg = subArgs[i]!;
+            if (arg === "--password") {
+              const parsed = requireOptionValue(subArgs, i, "--password");
+              password = parsed.value;
+              i = parsed.nextIndex;
+            } else {
+              throw new Error(`Unknown option for secret delete: ${arg}`);
+            }
+          }
+          if (!id) {
+            throw new Error("secret delete requires <id>");
+          }
+          await runtime.secretKb.unlock(resolvePassword(password));
+          const deleted = await runtime.secretKb.remove(id);
+          io.stdout(JSON.stringify({ deleted, id }, null, 2));
+          return deleted ? 0 : 1;
+        }
+
+        throw new Error(`Unknown secret subcommand: ${subcommand}. Expected: status, init, search, upsert, delete`);
+      } finally {
+        await runtime.close();
+      }
+    }
+
+    if (command === "logs") {
+      let level: LogLevel | undefined;
+      let source: string | undefined;
+      let search: string | undefined;
+      let limit = 100;
+      for (let i = 0; i < rest.length; i++) {
+        const arg = rest[i]!;
+        if (arg === "--level") {
+          const parsed = requireOptionValue(rest, i, "--level");
+          if (parsed.value !== "debug" && parsed.value !== "info" && parsed.value !== "warn" && parsed.value !== "error") {
+            throw new Error(`Invalid log level: ${parsed.value}`);
+          }
+          level = parsed.value;
+          i = parsed.nextIndex;
+        } else if (arg === "--source") {
+          const parsed = requireOptionValue(rest, i, "--source");
+          source = parsed.value;
+          i = parsed.nextIndex;
+        } else if (arg === "--search") {
+          const parsed = requireOptionValue(rest, i, "--search");
+          search = parsed.value;
+          i = parsed.nextIndex;
+        } else if (arg === "--limit") {
+          const parsed = requireOptionValue(rest, i, "--limit");
+          limit = Number.parseInt(parsed.value, 10);
+          i = parsed.nextIndex;
+        } else {
+          throw new Error(`Unknown option for logs: ${arg}`);
+        }
+      }
+      const runtime = new TsuyoiHubRuntime({ paths });
+      await runtime.open();
+      try {
+        const logs = runtime.observability.logger.queryLogs({
+          ...(level !== undefined ? { level } : {}),
+          ...(source !== undefined ? { source } : {}),
+          ...(search !== undefined ? { search } : {}),
+          limit,
+        });
+        io.stdout(
+          JSON.stringify(
+            { logs, retention: runtime.observability.logger.getRetentionStats() },
+            null,
+            2,
+          ),
+        );
+        return 0;
+      } finally {
+        await runtime.close();
+      }
+    }
+
+    if (command === "metrics") {
+      let windowRaw: string | undefined;
+      for (let i = 0; i < rest.length; i++) {
+        const arg = rest[i]!;
+        if (arg === "--window") {
+          const parsed = requireOptionValue(rest, i, "--window");
+          windowRaw = parsed.value;
+          i = parsed.nextIndex;
+        } else {
+          throw new Error(`Unknown option for metrics: ${arg}`);
+        }
+      }
+      const runtime = new TsuyoiHubRuntime({ paths });
+      await runtime.open();
+      try {
+        const summary = runtime.observability.metrics.getSummary(normalizeMetricsWindow(windowRaw));
+        io.stdout(JSON.stringify(summary, null, 2));
+        return 0;
       } finally {
         await runtime.close();
       }

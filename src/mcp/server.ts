@@ -1,16 +1,56 @@
+import { performance } from "node:perf_hooks";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { SecretKbLockedError } from "../domains/secret-kb/index.js";
 import type { TsuyoiHubRuntime } from "../runtime.js";
 
 export const MCP_SERVER_NAME = "tsuyoihub";
 export const MCP_SERVER_VERSION = "0.1.0";
 export const MCP_SERVER_INSTRUCTIONS =
-  "TsuyoiHub is a local shared hub for AI agents. Call `memory_bootstrap` at session start (passing your repo and role if known) to load common rules and discover available patterns and KB tags. Use `kb_search` / `kb_upsert` to retrieve and save reusable knowledge, and `bus_*` tools to coordinate with other local agents.";
+  "TsuyoiHub is a local shared hub for AI agents. Call `memory_bootstrap` at session start (passing your repo and role if known) to load common rules and discover available patterns and KB tags. Use `kb_search` / `kb_upsert` to retrieve and save reusable knowledge, `secret_kb_*` for password-protected sensitive knowledge when unlocked by the user, and `bus_*` tools to coordinate with other local agents.";
 
-function jsonContent(data: unknown) {
+function jsonContent(data: unknown, isError?: boolean) {
   return {
     content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
+    ...(isError ? { isError: true } : {}),
   };
+}
+
+async function trackMcpTool<T>(
+  runtime: TsuyoiHubRuntime,
+  toolName: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const start = performance.now();
+  try {
+    const result = await fn();
+    const durationMs = performance.now() - start;
+    runtime.observability.metrics.record({
+      kind: "mcp",
+      name: toolName,
+      ok: true,
+      durationMs,
+    });
+    runtime.observability.logger.info("mcp", `Tool ${toolName} succeeded`, {
+      tool: toolName,
+      durationMs,
+    });
+    return result;
+  } catch (err) {
+    const durationMs = performance.now() - start;
+    runtime.observability.metrics.record({
+      kind: "mcp",
+      name: toolName,
+      ok: false,
+      durationMs,
+    });
+    runtime.observability.logger.error(
+      "mcp",
+      `Tool ${toolName} failed: ${err instanceof Error ? err.message : String(err)}`,
+      { tool: toolName, durationMs },
+    );
+    throw err;
+  }
 }
 
 /**
@@ -68,15 +108,130 @@ export function createTsuyoiMcpServer(runtime: TsuyoiHubRuntime): McpServer {
         limit: z.number().int().positive().max(100).optional().describe("Maximum results to return"),
       },
     },
-    async ({ text, tags, scope, limit }) => {
-      const results = await runtime.kb.search({
-        text,
-        ...(tags !== undefined ? { tags } : {}),
-        ...(scope !== undefined ? { scope } : {}),
-        ...(limit !== undefined ? { limit } : {}),
-      });
-      return jsonContent({ results });
+    async ({ text, tags, scope, limit }) =>
+      trackMcpTool(runtime, "kb_search", async () => {
+        const results = await runtime.kb.search({
+          text,
+          ...(tags !== undefined ? { tags } : {}),
+          ...(scope !== undefined ? { scope } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        });
+        if (text.trim().length > 0) {
+          for (const item of results.slice(0, 5)) {
+            runtime.observability.metrics.record({
+              kind: "kb",
+              name: "kb.hit",
+              ok: true,
+              durationMs: 0,
+              resourceId: item.entry.id,
+              resourceTitle: item.entry.title,
+            });
+          }
+        }
+        return jsonContent({ results });
+      }),
+  );
+
+  server.registerTool(
+    "secret_kb_status",
+    {
+      description: "Check whether the password-protected Secret KB is initialized and unlocked.",
+      inputSchema: {},
     },
+    async () =>
+      trackMcpTool(runtime, "secret_kb_status", async () => {
+        return jsonContent(runtime.secretKb.getStatus());
+      }),
+  );
+
+  server.registerTool(
+    "secret_kb_search",
+    {
+      description:
+        "Search the password-protected Secret KB (only available when unlocked by the user in the Web UI or CLI).",
+      inputSchema: {
+        text: z.string().describe("Search query text (empty string lists recent secret entries)"),
+        tags: z.array(z.string()).optional().describe("Filter entries containing all specified tags"),
+        scope: z.string().optional().describe("Optional scope filter"),
+        limit: z.number().int().positive().max(100).optional().describe("Maximum results to return"),
+      },
+    },
+    async ({ text, tags, scope, limit }) =>
+      trackMcpTool(runtime, "secret_kb_search", async () => {
+        try {
+          const results = await runtime.secretKb.search({
+            text,
+            ...(tags !== undefined ? { tags } : {}),
+            ...(scope !== undefined ? { scope } : {}),
+            ...(limit !== undefined ? { limit } : {}),
+          });
+          return jsonContent({ results });
+        } catch (err) {
+          if (err instanceof SecretKbLockedError) {
+            return jsonContent({ locked: true, error: err.message }, true);
+          }
+          throw err;
+        }
+      }),
+  );
+
+  server.registerTool(
+    "secret_kb_upsert",
+    {
+      description:
+        "Create or update an encrypted entry in the Secret KB (only available while unlocked).",
+      inputSchema: {
+        id: z.string().optional().describe("Optional stable ID (slugified from title if omitted)"),
+        title: z.string().min(1).describe("Entry title"),
+        content: z.string().describe("Sensitive Markdown body content (encrypted at rest)"),
+        summary: z.string().optional().describe("Short one-line summary"),
+        scope: z.string().optional().describe("Scope such as global, repo:<name>, or topic:<name>"),
+        tags: z.array(z.string()).optional().describe("Searchable tags"),
+        sourceAgent: z.string().optional().describe("Identifier of the agent creating this entry"),
+      },
+    },
+    async ({ id, title, content, summary, scope, tags, sourceAgent }) =>
+      trackMcpTool(runtime, "secret_kb_upsert", async () => {
+        try {
+          const entry = await runtime.secretKb.upsert({
+            ...(id !== undefined ? { id } : {}),
+            title,
+            content,
+            ...(summary !== undefined ? { summary } : {}),
+            ...(scope !== undefined ? { scope } : {}),
+            ...(tags !== undefined ? { tags } : {}),
+            ...(sourceAgent !== undefined ? { sourceAgent } : {}),
+          });
+          return jsonContent(entry);
+        } catch (err) {
+          if (err instanceof SecretKbLockedError) {
+            return jsonContent({ locked: true, error: err.message }, true);
+          }
+          throw err;
+        }
+      }),
+  );
+
+  server.registerTool(
+    "secret_kb_delete",
+    {
+      description: "Delete an encrypted entry from the Secret KB (only available while unlocked).",
+      inputSchema: {
+        id: z.string().min(1).describe("Entry ID to delete"),
+      },
+    },
+    async ({ id }) =>
+      trackMcpTool(runtime, "secret_kb_delete", async () => {
+        try {
+          const deleted = await runtime.secretKb.remove(id);
+          return jsonContent({ deleted, id });
+        } catch (err) {
+          if (err instanceof SecretKbLockedError) {
+            return jsonContent({ locked: true, error: err.message }, true);
+          }
+          throw err;
+        }
+      }),
   );
 
   server.registerTool(
