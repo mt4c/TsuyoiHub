@@ -24,17 +24,62 @@ See [docs/architecture.md](docs/architecture.md) for details.
 ├── docs/
 │   └── architecture.md       # System architecture and storage design
 ├── src/
-│   ├── config/               # Local storage path resolution (~/.tsuyoihub)
-│   ├── storage/              # Markdown + frontmatter and SQLite FTS5 contracts
+│   ├── config/               # Path resolution and portable/local YAML config
+│   ├── storage/              # Frontmatter, SQLite FTS5 store, and Git-portable export/import
 │   ├── domains/
-│   │   ├── memory/           # Common init memory domain
-│   │   ├── kb/               # Shared knowledge base domain
-│   │   └── bus/              # Agent service bus domain
-│   ├── daemon/               # Local daemon lifecycle and defaults
-│   ├── mcp/                  # MCP server (Streamable HTTP + stdio shim)
-│   ├── cli/                  # `tsuyoi` CLI entrypoint
+│   │   ├── memory/           # Common init memory store & progressive-disclosure bootstrap
+│   │   ├── kb/               # Shared knowledge base (Markdown + SQLite FTS5 BM25)
+│   │   └── bus/              # Agent service bus (registry, messaging, long-poll, task queue)
+│   ├── runtime.ts            # TsuyoiHubRuntime facade wiring config, storage, and domains
+│   ├── daemon/               # Local HTTP daemon (/mcp, /events SSE, /api/*, bearer auth)
+│   ├── mcp/                  # MCP server (10 tools, 2 resources, Streamable HTTP + stdio)
+│   ├── cli/                  # `tsuyoi` CLI and `link-agent` bootstrap pointer generator
 │   └── index.ts              # Package exports
 └── tests/                    # Vitest test suite
+```
+
+## Usage
+
+### Start the Local Daemon or MCP Server
+
+```bash
+# Start the local HTTP daemon (exposes /health, /mcp, /events SSE, and /api/*)
+# Uses bearer token from ~/.tsuyoihub/local.yaml (auto-generated on first run)
+tsuyoi daemon --host 127.0.0.1 --port 4317
+
+# Or run the MCP server directly over stdio for stdio-only MCP clients
+tsuyoi mcp
+```
+
+MCP clients receive 10 tools (`memory_bootstrap`, `kb_search`, `kb_upsert`, `bus_register`, `bus_send`, `bus_poll`, `bus_wait`, `bus_task_create`, `bus_task_claim`, `bus_task_complete`) and 2 resources (`tsuyoi://memory/common`, `tsuyoi://kb/{id}`).
+
+### Link Agent Instruction Files
+
+Add a single-sourced bootstrap pointer to `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, or a custom file:
+
+```bash
+tsuyoi link-agent agents
+tsuyoi link-agent claude
+tsuyoi link-agent copilot
+```
+
+### CLI Commands
+
+```bash
+# Common Init Memory
+tsuyoi memory init --repo my-repo --role code-review
+
+# Knowledge Base
+tsuyoi kb upsert --title "Windows Paths" --content "Always use node:path." --tag windows --scope global
+tsuyoi kb search "windows path" --tag windows
+
+# Agent Service Bus
+tsuyoi bus register --agent worker-1 --name "Worker 1" --role coder --repo my-repo
+tsuyoi bus send --topic handoff --from worker-1 --to reviewer-1 --payload '{"pr":42}'
+tsuyoi bus poll --agent reviewer-1 --ack
+tsuyoi bus task create --title "Review PR #42" --from worker-1
+tsuyoi bus task claim <taskId> --agent reviewer-1
+tsuyoi bus task complete <taskId> --agent reviewer-1 --summary "Looks good"
 ```
 
 ## Portability & Sync Across Machines

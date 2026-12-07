@@ -1,5 +1,12 @@
 export type { MarkdownDocument, SqliteStore } from "./types.js";
 export {
+  parseFrontmatter,
+  serializeFrontmatter,
+  slugifyId,
+  type ParsedMarkdown,
+} from "./frontmatter.js";
+export { TsuyoiSqliteStore } from "./sqlite.js";
+export {
   DEFAULT_CONFIG_YAML,
   DEFAULT_GLOBAL_MEMORY_MD,
   HUB_GITIGNORE_CONTENT,

@@ -3,7 +3,12 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveHubPaths } from "../config/index.js";
+import { TsuyoiDaemon } from "../daemon/index.js";
+import type { BusTaskStatus } from "../domains/bus/index.js";
+import { createStdioMcpServer } from "../mcp/index.js";
+import { TsuyoiHubRuntime } from "../runtime.js";
 import { exportHub, importHub, initHub } from "../storage/index.js";
+import { linkAgentFile } from "./link-agent.js";
 
 export const CLI_NAME = "tsuyoi";
 export const CLI_VERSION = "0.1.0";
@@ -17,6 +22,7 @@ export interface RunCliOptions {
   readonly io?: CliIo;
   readonly env?: NodeJS.ProcessEnv;
   readonly homeDir?: string;
+  readonly cwd?: string;
 }
 
 function formatHelp(): string {
@@ -26,12 +32,29 @@ function formatHelp(): string {
     "Usage:",
     `  ${CLI_NAME} <command> [options]`,
     "",
-    "Commands:",
-    "  init [--git] [--remote <url>]                 Initialize ~/.tsuyoihub (optionally as a Git repo)",
+    "Hub & Portability:",
+    "  init [--git] [--remote <url>]                     Initialize ~/.tsuyoihub (optionally as a Git repo)",
     "  export <dest> [--git] [--remote <url>] [--force]  Export portable data (config, memory, kb)",
-    "  import <source> [--overwrite]                 Import portable data into ~/.tsuyoihub",
-    "  paths                                         Show resolved local storage paths (~/.tsuyoihub)",
-    "  help                                          Show this help message",
+    "  import <source> [--overwrite]                     Import portable data into ~/.tsuyoihub",
+    "  link-agent [agents|claude|copilot|<path>]         Add TsuyoiHub bootstrap pointer to agent instructions",
+    "  paths                                             Show resolved local storage paths (~/.tsuyoihub)",
+    "",
+    "Memory, KB & Service Bus:",
+    "  memory init [--repo <name>] [--role <name>] [--json]   Load common init memory",
+    "  kb search <query> [--tag <t>] [--scope <s>] [--limit <n>]",
+    "  kb upsert --title <t> --content <c> [--id <id>] [--scope <s>] [--tag <t>] [--summary <s>] [--agent <a>]",
+    "  bus register --agent <id> --name <n> [--role <r>] [--repo <r>] [--capability <c>]",
+    "  bus agents                                        List registered agents",
+    "  bus send --topic <t> --from <id> --payload <val> [--to <id>]",
+    "  bus poll --agent <id> [--topic <t>] [--ack]",
+    "  bus task create --title <t> --from <id> [--desc <d>] [--kb <id>]",
+    "  bus task list [--status <open|claimed|completed>]",
+    "  bus task claim <taskId> --agent <id>",
+    "  bus task complete <taskId> --agent <id> [--summary <s>] [--kb <id>]",
+    "",
+    "Servers:",
+    "  daemon [--host <host>] [--port <port>]            Start local HTTP + MCP + SSE daemon",
+    "  mcp                                               Start MCP stdio server",
     "",
     "Options:",
     "  -h, --help     Show help",
@@ -39,15 +62,23 @@ function formatHelp(): string {
   ].join("\n");
 }
 
-function parseRemoteArg(args: readonly string[], index: number): { value: string; nextIndex: number } {
+function requireOptionValue(args: readonly string[], index: number, flag: string): { value: string; nextIndex: number } {
   const value = args[index + 1];
-  if (!value || value.startsWith("-")) {
-    throw new Error("Missing value for --remote");
+  if (value === undefined || value.startsWith("-")) {
+    throw new Error(`Missing value for ${flag}`);
   }
   return { value, nextIndex: index + 1 };
 }
 
-export function runCli(argv: readonly string[], options: RunCliOptions = {}): number {
+function parseMaybeJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+}
+
+export async function runCli(argv: readonly string[], options: RunCliOptions = {}): Promise<number> {
   const io: CliIo = options.io ?? {
     stdout: (msg) => process.stdout.write(`${msg}\n`),
     stderr: (msg) => process.stderr.write(`${msg}\n`),
@@ -79,25 +110,19 @@ export function runCli(argv: readonly string[], options: RunCliOptions = {}): nu
     if (command === "init") {
       let git = false;
       let remote: string | undefined;
-
       for (let i = 0; i < rest.length; i++) {
         const arg = rest[i]!;
         if (arg === "--git") {
           git = true;
         } else if (arg === "--remote") {
-          const parsed = parseRemoteArg(rest, i);
+          const parsed = requireOptionValue(rest, i, "--remote");
           remote = parsed.value;
           i = parsed.nextIndex;
         } else {
           throw new Error(`Unknown option for init: ${arg}`);
         }
       }
-
-      const result = initHub({
-        paths,
-        git,
-        ...(remote !== undefined ? { remote } : {}),
-      });
+      const result = initHub({ paths, git, ...(remote !== undefined ? { remote } : {}) });
       io.stdout(JSON.stringify(result, null, 2));
       return 0;
     }
@@ -107,7 +132,6 @@ export function runCli(argv: readonly string[], options: RunCliOptions = {}): nu
       let git = false;
       let force = false;
       let remote: string | undefined;
-
       for (let i = 0; i < rest.length; i++) {
         const arg = rest[i]!;
         if (arg === "--git") {
@@ -115,7 +139,7 @@ export function runCli(argv: readonly string[], options: RunCliOptions = {}): nu
         } else if (arg === "--force") {
           force = true;
         } else if (arg === "--remote") {
-          const parsed = parseRemoteArg(rest, i);
+          const parsed = requireOptionValue(rest, i, "--remote");
           remote = parsed.value;
           i = parsed.nextIndex;
         } else if (arg.startsWith("-")) {
@@ -126,11 +150,9 @@ export function runCli(argv: readonly string[], options: RunCliOptions = {}): nu
           throw new Error(`Unexpected argument for export: ${arg}`);
         }
       }
-
       if (!destination) {
         throw new Error(`Missing destination path. Usage: ${CLI_NAME} export <dest> [--git] [--remote <url>] [--force]`);
       }
-
       const result = exportHub({
         destination,
         paths,
@@ -145,7 +167,6 @@ export function runCli(argv: readonly string[], options: RunCliOptions = {}): nu
     if (command === "import") {
       let source: string | undefined;
       let overwrite = false;
-
       for (let i = 0; i < rest.length; i++) {
         const arg = rest[i]!;
         if (arg === "--overwrite") {
@@ -158,17 +179,483 @@ export function runCli(argv: readonly string[], options: RunCliOptions = {}): nu
           throw new Error(`Unexpected argument for import: ${arg}`);
         }
       }
-
       if (!source) {
         throw new Error(`Missing source path. Usage: ${CLI_NAME} import <source> [--overwrite]`);
       }
+      const result = importHub({ source, paths, overwrite });
+      io.stdout(JSON.stringify(result, null, 2));
+      return 0;
+    }
 
-      const result = importHub({
-        source,
-        paths,
-        overwrite,
+    if (command === "link-agent") {
+      const target = rest[0];
+      const result = linkAgentFile({
+        ...(target !== undefined ? { target } : {}),
+        ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
       });
       io.stdout(JSON.stringify(result, null, 2));
+      return 0;
+    }
+
+    if (command === "memory") {
+      const [subcommand, ...subArgs] = rest;
+      if (subcommand !== "init") {
+        throw new Error(`Unknown memory subcommand: ${subcommand ?? "(missing)"}. Expected: init`);
+      }
+      let repo: string | undefined;
+      let role: string | undefined;
+      let asJson = false;
+      for (let i = 0; i < subArgs.length; i++) {
+        const arg = subArgs[i]!;
+        if (arg === "--repo") {
+          const parsed = requireOptionValue(subArgs, i, "--repo");
+          repo = parsed.value;
+          i = parsed.nextIndex;
+        } else if (arg === "--role") {
+          const parsed = requireOptionValue(subArgs, i, "--role");
+          role = parsed.value;
+          i = parsed.nextIndex;
+        } else if (arg === "--json") {
+          asJson = true;
+        } else {
+          throw new Error(`Unknown option for memory init: ${arg}`);
+        }
+      }
+      const runtime = new TsuyoiHubRuntime({ paths });
+      await runtime.open();
+      try {
+        const kbTags = await runtime.kb.listTags();
+        const result = await runtime.memory.bootstrap(
+          {
+            ...(repo !== undefined ? { repo } : {}),
+            ...(role !== undefined ? { role } : {}),
+          },
+          {
+            ...(runtime.config.portable.memory?.maxBootstrapChars !== undefined
+              ? { maxChars: runtime.config.portable.memory.maxBootstrapChars }
+              : {}),
+            kbTags,
+          },
+        );
+        io.stdout(asJson ? JSON.stringify(result, null, 2) : result.mergedMarkdown);
+      } finally {
+        await runtime.close();
+      }
+      return 0;
+    }
+
+    if (command === "kb") {
+      const [subcommand, ...subArgs] = rest;
+      const runtime = new TsuyoiHubRuntime({ paths });
+      await runtime.open();
+      try {
+        if (subcommand === "search") {
+          const queryParts: string[] = [];
+          const tags: string[] = [];
+          let scope: string | undefined;
+          let limit: number | undefined;
+
+          for (let i = 0; i < subArgs.length; i++) {
+            const arg = subArgs[i]!;
+            if (arg === "--tag") {
+              const parsed = requireOptionValue(subArgs, i, "--tag");
+              tags.push(parsed.value);
+              i = parsed.nextIndex;
+            } else if (arg === "--scope") {
+              const parsed = requireOptionValue(subArgs, i, "--scope");
+              scope = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--limit") {
+              const parsed = requireOptionValue(subArgs, i, "--limit");
+              limit = Number.parseInt(parsed.value, 10);
+              i = parsed.nextIndex;
+            } else if (arg.startsWith("-")) {
+              throw new Error(`Unknown option for kb search: ${arg}`);
+            } else {
+              queryParts.push(arg);
+            }
+          }
+
+          const results = await runtime.kb.search({
+            text: queryParts.join(" "),
+            ...(tags.length > 0 ? { tags } : {}),
+            ...(scope !== undefined ? { scope } : {}),
+            ...(limit !== undefined && Number.isFinite(limit) && limit > 0 ? { limit } : {}),
+          });
+          io.stdout(JSON.stringify({ results }, null, 2));
+          return 0;
+        }
+
+        if (subcommand === "upsert") {
+          let id: string | undefined;
+          let title: string | undefined;
+          let content: string | undefined;
+          let summary: string | undefined;
+          let scope: string | undefined;
+          let sourceAgent: string | undefined;
+          const tags: string[] = [];
+
+          for (let i = 0; i < subArgs.length; i++) {
+            const arg = subArgs[i]!;
+            if (arg === "--id") {
+              const parsed = requireOptionValue(subArgs, i, "--id");
+              id = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--title") {
+              const parsed = requireOptionValue(subArgs, i, "--title");
+              title = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--content") {
+              const parsed = requireOptionValue(subArgs, i, "--content");
+              content = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--summary") {
+              const parsed = requireOptionValue(subArgs, i, "--summary");
+              summary = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--scope") {
+              const parsed = requireOptionValue(subArgs, i, "--scope");
+              scope = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--agent") {
+              const parsed = requireOptionValue(subArgs, i, "--agent");
+              sourceAgent = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--tag") {
+              const parsed = requireOptionValue(subArgs, i, "--tag");
+              tags.push(parsed.value);
+              i = parsed.nextIndex;
+            } else {
+              throw new Error(`Unknown option for kb upsert: ${arg}`);
+            }
+          }
+
+          if (!title || content === undefined) {
+            throw new Error("kb upsert requires --title and --content");
+          }
+
+          const entry = await runtime.kb.upsert({
+            ...(id !== undefined ? { id } : {}),
+            title,
+            content,
+            ...(summary !== undefined ? { summary } : {}),
+            ...(scope !== undefined ? { scope } : {}),
+            ...(tags.length > 0 ? { tags } : {}),
+            ...(sourceAgent !== undefined ? { sourceAgent } : {}),
+          });
+          io.stdout(JSON.stringify(entry, null, 2));
+          return 0;
+        }
+
+        throw new Error(`Unknown kb subcommand: ${subcommand ?? "(missing)"}. Expected: search, upsert`);
+      } finally {
+        await runtime.close();
+      }
+    }
+
+    if (command === "bus") {
+      const [subcommand, ...subArgs] = rest;
+      const runtime = new TsuyoiHubRuntime({ paths });
+      await runtime.open();
+      try {
+        if (subcommand === "agents") {
+          const agents = await runtime.bus.listAgents();
+          io.stdout(JSON.stringify({ agents }, null, 2));
+          return 0;
+        }
+
+        if (subcommand === "register") {
+          let agentId: string | undefined;
+          let name: string | undefined;
+          let role: string | undefined;
+          let repo: string | undefined;
+          const capabilities: string[] = [];
+          for (let i = 0; i < subArgs.length; i++) {
+            const arg = subArgs[i]!;
+            if (arg === "--agent") {
+              const parsed = requireOptionValue(subArgs, i, "--agent");
+              agentId = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--name") {
+              const parsed = requireOptionValue(subArgs, i, "--name");
+              name = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--role") {
+              const parsed = requireOptionValue(subArgs, i, "--role");
+              role = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--repo") {
+              const parsed = requireOptionValue(subArgs, i, "--repo");
+              repo = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--capability") {
+              const parsed = requireOptionValue(subArgs, i, "--capability");
+              capabilities.push(parsed.value);
+              i = parsed.nextIndex;
+            } else {
+              throw new Error(`Unknown option for bus register: ${arg}`);
+            }
+          }
+          if (!agentId || !name) {
+            throw new Error("bus register requires --agent and --name");
+          }
+          const reg = await runtime.bus.registerAgent({
+            agentId,
+            name,
+            ...(role !== undefined ? { role } : {}),
+            ...(repo !== undefined ? { repo } : {}),
+            ...(capabilities.length > 0 ? { capabilities } : {}),
+          });
+          io.stdout(JSON.stringify(reg, null, 2));
+          return 0;
+        }
+
+        if (subcommand === "send") {
+          let topic: string | undefined;
+          let senderId: string | undefined;
+          let recipientId: string | undefined;
+          let rawPayload: string | undefined;
+          for (let i = 0; i < subArgs.length; i++) {
+            const arg = subArgs[i]!;
+            if (arg === "--topic") {
+              const parsed = requireOptionValue(subArgs, i, "--topic");
+              topic = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--from") {
+              const parsed = requireOptionValue(subArgs, i, "--from");
+              senderId = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--to") {
+              const parsed = requireOptionValue(subArgs, i, "--to");
+              recipientId = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--payload") {
+              const parsed = requireOptionValue(subArgs, i, "--payload");
+              rawPayload = parsed.value;
+              i = parsed.nextIndex;
+            } else {
+              throw new Error(`Unknown option for bus send: ${arg}`);
+            }
+          }
+          if (!topic || !senderId || rawPayload === undefined) {
+            throw new Error("bus send requires --topic, --from, and --payload");
+          }
+          const msg = await runtime.bus.publish({
+            topic,
+            senderId,
+            payload: parseMaybeJson(rawPayload),
+            ...(recipientId !== undefined ? { recipientId } : {}),
+          });
+          io.stdout(JSON.stringify(msg, null, 2));
+          return 0;
+        }
+
+        if (subcommand === "poll") {
+          let agentId: string | undefined;
+          let topic: string | undefined;
+          let autoAck = false;
+          for (let i = 0; i < subArgs.length; i++) {
+            const arg = subArgs[i]!;
+            if (arg === "--agent") {
+              const parsed = requireOptionValue(subArgs, i, "--agent");
+              agentId = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--topic") {
+              const parsed = requireOptionValue(subArgs, i, "--topic");
+              topic = parsed.value;
+              i = parsed.nextIndex;
+            } else if (arg === "--ack") {
+              autoAck = true;
+            } else {
+              throw new Error(`Unknown option for bus poll: ${arg}`);
+            }
+          }
+          if (!agentId) {
+            throw new Error("bus poll requires --agent");
+          }
+          const messages = await runtime.bus.consume({
+            agentId,
+            ...(topic !== undefined ? { topic } : {}),
+            autoAck,
+          });
+          io.stdout(JSON.stringify({ messages }, null, 2));
+          return 0;
+        }
+
+        if (subcommand === "task") {
+          const [action, ...taskArgs] = subArgs;
+          if (action === "list") {
+            let status: BusTaskStatus | undefined;
+            for (let i = 0; i < taskArgs.length; i++) {
+              const arg = taskArgs[i]!;
+              if (arg === "--status") {
+                const parsed = requireOptionValue(taskArgs, i, "--status");
+                if (parsed.value !== "open" && parsed.value !== "claimed" && parsed.value !== "completed") {
+                  throw new Error(`Invalid status: ${parsed.value}`);
+                }
+                status = parsed.value;
+                i = parsed.nextIndex;
+              } else {
+                throw new Error(`Unknown option for bus task list: ${arg}`);
+              }
+            }
+            const tasks = await runtime.bus.listTasks(status);
+            io.stdout(JSON.stringify({ tasks }, null, 2));
+            return 0;
+          }
+
+          if (action === "create") {
+            let title: string | undefined;
+            let description = "";
+            let createdBy: string | undefined;
+            const kbRefs: string[] = [];
+            for (let i = 0; i < taskArgs.length; i++) {
+              const arg = taskArgs[i]!;
+              if (arg === "--title") {
+                const parsed = requireOptionValue(taskArgs, i, "--title");
+                title = parsed.value;
+                i = parsed.nextIndex;
+              } else if (arg === "--desc") {
+                const parsed = requireOptionValue(taskArgs, i, "--desc");
+                description = parsed.value;
+                i = parsed.nextIndex;
+              } else if (arg === "--from") {
+                const parsed = requireOptionValue(taskArgs, i, "--from");
+                createdBy = parsed.value;
+                i = parsed.nextIndex;
+              } else if (arg === "--kb") {
+                const parsed = requireOptionValue(taskArgs, i, "--kb");
+                kbRefs.push(parsed.value);
+                i = parsed.nextIndex;
+              } else {
+                throw new Error(`Unknown option for bus task create: ${arg}`);
+              }
+            }
+            if (!title || !createdBy) {
+              throw new Error("bus task create requires --title and --from");
+            }
+            const task = await runtime.bus.createTask({
+              title,
+              description,
+              createdBy,
+              ...(kbRefs.length > 0 ? { kbRefs } : {}),
+            });
+            io.stdout(JSON.stringify(task, null, 2));
+            return 0;
+          }
+
+          if (action === "claim") {
+            const taskId = taskArgs[0];
+            let agentId: string | undefined;
+            for (let i = 1; i < taskArgs.length; i++) {
+              const arg = taskArgs[i]!;
+              if (arg === "--agent") {
+                const parsed = requireOptionValue(taskArgs, i, "--agent");
+                agentId = parsed.value;
+                i = parsed.nextIndex;
+              } else {
+                throw new Error(`Unknown option for bus task claim: ${arg}`);
+              }
+            }
+            if (!taskId || !agentId) {
+              throw new Error("bus task claim requires <taskId> and --agent");
+            }
+            const task = await runtime.bus.claimTask(taskId, agentId);
+            io.stdout(JSON.stringify({ claimed: task !== undefined, task: task ?? null }, null, 2));
+            return task ? 0 : 1;
+          }
+
+          if (action === "complete") {
+            const taskId = taskArgs[0];
+            let agentId: string | undefined;
+            let resultSummary: string | undefined;
+            const kbRefs: string[] = [];
+            for (let i = 1; i < taskArgs.length; i++) {
+              const arg = taskArgs[i]!;
+              if (arg === "--agent") {
+                const parsed = requireOptionValue(taskArgs, i, "--agent");
+                agentId = parsed.value;
+                i = parsed.nextIndex;
+              } else if (arg === "--summary") {
+                const parsed = requireOptionValue(taskArgs, i, "--summary");
+                resultSummary = parsed.value;
+                i = parsed.nextIndex;
+              } else if (arg === "--kb") {
+                const parsed = requireOptionValue(taskArgs, i, "--kb");
+                kbRefs.push(parsed.value);
+                i = parsed.nextIndex;
+              } else {
+                throw new Error(`Unknown option for bus task complete: ${arg}`);
+              }
+            }
+            if (!taskId || !agentId) {
+              throw new Error("bus task complete requires <taskId> and --agent");
+            }
+            const task = await runtime.bus.completeTask({
+              taskId,
+              agentId,
+              ...(resultSummary !== undefined ? { resultSummary } : {}),
+              ...(kbRefs.length > 0 ? { kbRefs } : {}),
+            });
+            io.stdout(JSON.stringify({ completed: task !== undefined, task: task ?? null }, null, 2));
+            return task ? 0 : 1;
+          }
+
+          throw new Error(`Unknown bus task action: ${action ?? "(missing)"}. Expected: create, list, claim, complete`);
+        }
+
+        throw new Error(`Unknown bus subcommand: ${subcommand ?? "(missing)"}. Expected: register, agents, send, poll, task`);
+      } finally {
+        await runtime.close();
+      }
+    }
+
+    if (command === "daemon") {
+      let host: string | undefined;
+      let port: number | undefined;
+      for (let i = 0; i < rest.length; i++) {
+        const arg = rest[i]!;
+        if (arg === "--host") {
+          const parsed = requireOptionValue(rest, i, "--host");
+          host = parsed.value;
+          i = parsed.nextIndex;
+        } else if (arg === "--port") {
+          const parsed = requireOptionValue(rest, i, "--port");
+          port = Number.parseInt(parsed.value, 10);
+          i = parsed.nextIndex;
+        } else {
+          throw new Error(`Unknown option for daemon: ${arg}`);
+        }
+      }
+      const daemon = new TsuyoiDaemon({
+        paths,
+        ...(host !== undefined ? { host } : {}),
+        ...(port !== undefined && Number.isFinite(port) ? { port } : {}),
+      });
+      const status = await daemon.start();
+      io.stdout(
+        `TsuyoiHub daemon listening on http://${status.host}:${status.port} (MCP: /mcp, SSE: /events, token in ${paths.localConfigPath})`,
+      );
+      await new Promise<void>((resolve) => {
+        const shutdown = (): void => {
+          void daemon.stop().finally(resolve);
+        };
+        process.once("SIGINT", shutdown);
+        process.once("SIGTERM", shutdown);
+      });
+      return 0;
+    }
+
+    if (command === "mcp") {
+      const server = createStdioMcpServer(paths);
+      await server.start();
+      await new Promise<void>((resolve) => {
+        const shutdown = (): void => {
+          void server.stop().finally(resolve);
+        };
+        process.once("SIGINT", shutdown);
+        process.once("SIGTERM", shutdown);
+      });
       return 0;
     }
   } catch (error) {
@@ -186,5 +673,7 @@ const isEntrypoint =
   path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isEntrypoint) {
-  process.exitCode = runCli(process.argv.slice(2));
+  void runCli(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
+  });
 }

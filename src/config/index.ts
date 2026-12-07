@@ -5,3 +5,11 @@ export {
   type HubPaths,
   type ResolveHubPathsOptions,
 } from "./paths.js";
+export {
+  ensureLocalConfig,
+  loadEffectiveConfig,
+  loadPortableConfig,
+  type EffectiveHubConfig,
+  type LocalHubConfig,
+  type PortableHubConfig,
+} from "./config.js";
