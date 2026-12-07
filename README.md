@@ -40,12 +40,17 @@ See [docs/architecture.md](docs/architecture.md) for details.
 
 ## Usage
 
-### Start the Local Daemon or MCP Server
+### Start the Local Management UI, Daemon, or MCP Server
 
 ```bash
-# Start the local HTTP daemon (exposes /health, /mcp, /events SSE, and /api/*)
-# Uses bearer token from ~/.tsuyoihub/local.yaml (auto-generated on first run)
-tsuyoi daemon --host 127.0.0.1 --port 4317
+# Start the local server with the Management Web UI, MCP, and SSE
+# Defaults to 127.0.0.1:47891 (high non-regular port to avoid blocking local dev servers)
+tsuyoi ui
+# (or `tsuyoi daemon`)
+
+# Change the configured port from the CLI or in the Web UI under App Settings
+tsuyoi settings
+tsuyoi settings set-port 48123
 
 # Or run the MCP server directly over stdio for stdio-only MCP clients
 tsuyoi mcp

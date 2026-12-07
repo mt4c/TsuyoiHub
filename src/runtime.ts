@@ -15,7 +15,7 @@ export interface TsuyoiHubRuntimeOptions {
  */
 export class TsuyoiHubRuntime {
   readonly paths: HubPaths;
-  readonly config: EffectiveHubConfig;
+  config: EffectiveHubConfig;
   readonly sqlite: TsuyoiSqliteStore;
   readonly memory: FileMemoryStore;
   readonly kb: SqliteKnowledgeBaseStore;
@@ -31,6 +31,11 @@ export class TsuyoiHubRuntime {
     this.memory = new FileMemoryStore(this.paths.memoryDir);
     this.kb = new SqliteKnowledgeBaseStore(this.paths.kbDir, this.sqlite);
     this.bus = new SqliteAgentServiceBus(this.sqlite);
+  }
+
+  reloadConfig(): EffectiveHubConfig {
+    this.config = loadEffectiveConfig(this.paths);
+    return this.config;
   }
 
   async open(): Promise<void> {

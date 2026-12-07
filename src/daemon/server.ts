@@ -4,10 +4,38 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import {
+  saveLocalConfig,
+  savePortableConfig,
+  validatePort,
+} from "../config/config.js";
 import type { BusTaskStatus } from "../domains/bus/index.js";
+import type { MemoryScope } from "../domains/memory/index.js";
 import { createTsuyoiMcpServer } from "../mcp/server.js";
 import { TsuyoiHubRuntime } from "../runtime.js";
+import { renderManagementUiHtml } from "../ui/index.js";
 import type { DaemonOptions, DaemonStatus, HubDaemon } from "./index.js";
+
+const SESSION_COOKIE_NAME = "tsuyoi_token";
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) {
+    return result;
+  }
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) {
+      continue;
+    }
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key.length > 0) {
+      result[key] = decodeURIComponent(val);
+    }
+  }
+  return result;
+}
 
 function readJsonBody(req: IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -70,19 +98,107 @@ export class TsuyoiDaemon implements HubDaemon {
     return path.join(this.runtime.paths.runtimeDir, "daemon.json");
   }
 
+  private isAllowedOrigin(req: IncomingMessage): boolean {
+    const origin = req.headers["origin"];
+    if (typeof origin !== "string" || origin.length === 0) {
+      return true;
+    }
+    const allowed = new Set([
+      `http://${this.host}:${this.actualPort}`,
+      `http://localhost:${this.actualPort}`,
+      `http://127.0.0.1:${this.actualPort}`,
+    ]);
+    return allowed.has(origin);
+  }
+
   private isAuthorized(req: IncomingMessage): boolean {
     const header = req.headers["authorization"];
-    if (typeof header !== "string" || !header.startsWith("Bearer ")) {
-      return false;
+    if (typeof header === "string" && header.startsWith("Bearer ")) {
+      const provided = header.slice("Bearer ".length).trim();
+      return tokensEqual(this.token, provided);
     }
-    const provided = header.slice("Bearer ".length).trim();
-    return tokensEqual(this.token, provided);
+
+    const cookies = parseCookies(req.headers["cookie"]);
+    const cookieToken = cookies[SESSION_COOKIE_NAME];
+    if (typeof cookieToken === "string" && tokensEqual(this.token, cookieToken)) {
+      const method = (req.method ?? "GET").toUpperCase();
+      if (method !== "GET" && method !== "HEAD" && !this.isAllowedOrigin(req)) {
+        return false;
+      }
+      return true;
+    }
+
+    return false;
+  }
+
+  private writeMetadata(): void {
+    fs.mkdirSync(this.runtime.paths.runtimeDir, { recursive: true });
+    fs.writeFileSync(
+      this.metadataPath,
+      JSON.stringify(
+        {
+          pid: process.pid,
+          host: this.host,
+          port: this.actualPort,
+          startedAt: new Date().toISOString(),
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+  }
+
+  private createHttpServer(): http.Server {
+    return http.createServer((req, res) => {
+      void this.handleRequest(req, res).catch((err: unknown) => {
+        if (!res.headersSent) {
+          const message = err instanceof Error ? err.message : String(err);
+          sendJson(res, 500, { error: message });
+        }
+      });
+    });
+  }
+
+  /**
+   * Safely binds a new HTTP server on `newPort` before closing the previous one,
+   * so an EADDRINUSE error leaves the currently running server untouched.
+   */
+  private async rebindPort(newPort: number): Promise<http.Server> {
+    const nextServer = this.createHttpServer();
+    await new Promise<void>((resolve, reject) => {
+      nextServer.once("error", reject);
+      nextServer.listen(newPort, this.host, () => {
+        nextServer.off("error", reject);
+        resolve();
+      });
+    });
+
+    const address = nextServer.address() as AddressInfo;
+    const oldServer = this.server;
+    this.server = nextServer;
+    this.actualPort = address.port;
+    this.writeMetadata();
+
+    return oldServer ?? nextServer;
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = req.method ?? "GET";
     const url = new URL(req.url ?? "/", `http://${this.host}:${this.actualPort}`);
     const pathname = url.pathname;
+
+    if (method === "GET" && (pathname === "/" || pathname === "/ui" || pathname === "/ui/")) {
+      const html = renderManagementUiHtml();
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "content-length": Buffer.byteLength(html),
+        "cache-control": "no-store",
+        "set-cookie": `${SESSION_COOKIE_NAME}=${encodeURIComponent(this.token)}; HttpOnly; SameSite=Strict; Path=/`,
+      });
+      res.end(html);
+      return;
+    }
 
     if (method === "GET" && pathname === "/health") {
       sendJson(res, 200, {
@@ -96,6 +212,171 @@ export class TsuyoiDaemon implements HubDaemon {
 
     if (!this.isAuthorized(req)) {
       sendJson(res, 401, { error: "Unauthorized: valid Bearer token required" });
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/settings") {
+      sendJson(res, 200, {
+        daemon: {
+          host: this.host,
+          port: this.runtime.config.local.daemon.port,
+          activePort: this.actualPort,
+          pid: process.pid,
+        },
+        memory: {
+          maxBootstrapChars: this.runtime.config.portable.memory?.maxBootstrapChars ?? 16_000,
+        },
+        paths: {
+          homeDir: this.runtime.paths.root,
+          configPath: this.runtime.paths.configPath,
+          localConfigPath: this.runtime.paths.localConfigPath,
+        },
+      });
+      return;
+    }
+
+    if (method === "PUT" && pathname === "/api/settings") {
+      const body = (await readJsonBody(req)) as Record<string, unknown>;
+      const rawPort = body["port"];
+      const rawMaxChars = body["maxBootstrapChars"];
+      const applyNow = body["applyNow"] !== false;
+
+      let validatedPort: number | undefined;
+      if (rawPort !== undefined) {
+        if (typeof rawPort !== "number") {
+          sendJson(res, 400, { error: "port must be a number between 1024 and 65535" });
+          return;
+        }
+        try {
+          validatedPort = validatePort(rawPort);
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          return;
+        }
+      }
+
+      if (
+        rawMaxChars !== undefined &&
+        (typeof rawMaxChars !== "number" ||
+          !Number.isInteger(rawMaxChars) ||
+          rawMaxChars < 500 ||
+          rawMaxChars > 200_000)
+      ) {
+        sendJson(res, 400, { error: "maxBootstrapChars must be an integer between 500 and 200000" });
+        return;
+      }
+
+      const previousServer = this.server;
+      let rebound = false;
+      if (validatedPort !== undefined && applyNow && validatedPort !== this.actualPort) {
+        try {
+          await this.rebindPort(validatedPort);
+          rebound = true;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          sendJson(res, 409, { error: `Could not bind to port ${validatedPort}: ${msg}` });
+          return;
+        }
+      }
+
+      if (validatedPort !== undefined) {
+        saveLocalConfig(this.runtime.paths, { port: validatedPort });
+      }
+      if (typeof rawMaxChars === "number") {
+        savePortableConfig(this.runtime.paths, { maxBootstrapChars: rawMaxChars });
+      }
+      this.runtime.reloadConfig();
+
+      const payload = {
+        saved: true,
+        rebound,
+        redirectUrl: `http://${this.host}:${this.actualPort}/`,
+        daemon: {
+          host: this.host,
+          port: this.runtime.config.local.daemon.port,
+          activePort: this.actualPort,
+          pid: process.pid,
+        },
+        memory: {
+          maxBootstrapChars: this.runtime.config.portable.memory?.maxBootstrapChars ?? 16_000,
+        },
+      };
+
+      if (rebound && previousServer && previousServer !== this.server) {
+        res.once("finish", () => {
+          previousServer.close();
+        });
+      }
+
+      sendJson(res, 200, payload);
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/memory") {
+      const entries = await this.runtime.memory.listAll();
+      sendJson(res, 200, { entries });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/memory") {
+      const body = (await readJsonBody(req)) as Record<string, unknown>;
+      if (
+        typeof body["id"] !== "string" ||
+        body["id"].trim().length === 0 ||
+        typeof body["title"] !== "string" ||
+        typeof body["content"] !== "string"
+      ) {
+        sendJson(res, 400, { error: "id, title, and content strings are required" });
+        return;
+      }
+      const rawScope = body["scope"];
+      const scope: MemoryScope =
+        rawScope === "global" || rawScope === "project" || rawScope === "role"
+          ? rawScope
+          : "global";
+      const priority =
+        typeof body["priority"] === "number" && Number.isFinite(body["priority"])
+          ? body["priority"]
+          : 80;
+      const tags = Array.isArray(body["tags"])
+        ? body["tags"].filter((t): t is string => typeof t === "string")
+        : [];
+
+      const saved = await this.runtime.memory.upsert({
+        id: body["id"].trim(),
+        title: body["title"].trim(),
+        scope,
+        tags,
+        content: body["content"],
+        priority,
+        updatedAt: new Date().toISOString(),
+      });
+      sendJson(res, 200, saved);
+      return;
+    }
+
+    if (method === "DELETE" && pathname === "/api/memory") {
+      const id = url.searchParams.get("id");
+      if (!id) {
+        sendJson(res, 400, { error: "id query parameter is required" });
+        return;
+      }
+      const deleted = await this.runtime.memory.remove(id);
+      sendJson(res, deleted ? 200 : 404, { deleted, id });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/kb/reindex") {
+      const indexed = await this.runtime.kb.reindex();
+      sendJson(res, 200, { indexed });
+      return;
+    }
+
+    const kbDeleteMatch = /^\/api\/kb\/([^/]+)$/.exec(pathname);
+    if (method === "DELETE" && kbDeleteMatch?.[1]) {
+      const id = decodeURIComponent(kbDeleteMatch[1]);
+      const deleted = await this.runtime.kb.remove(id);
+      sendJson(res, deleted ? 200 : 404, { deleted, id });
       return;
     }
 
@@ -344,14 +625,7 @@ export class TsuyoiDaemon implements HubDaemon {
       }
     });
 
-    const server = http.createServer((req, res) => {
-      void this.handleRequest(req, res).catch((err: unknown) => {
-        if (!res.headersSent) {
-          const message = err instanceof Error ? err.message : String(err);
-          sendJson(res, 500, { error: message });
-        }
-      });
-    });
+    const server = this.createHttpServer();
 
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -364,22 +638,7 @@ export class TsuyoiDaemon implements HubDaemon {
     const address = server.address() as AddressInfo;
     this.actualPort = address.port;
     this.server = server;
-
-    fs.mkdirSync(this.runtime.paths.runtimeDir, { recursive: true });
-    fs.writeFileSync(
-      this.metadataPath,
-      JSON.stringify(
-        {
-          pid: process.pid,
-          host: this.host,
-          port: this.actualPort,
-          startedAt: new Date().toISOString(),
-        },
-        null,
-        2,
-      ),
-      "utf8",
-    );
+    this.writeMetadata();
 
     return this.status();
   }

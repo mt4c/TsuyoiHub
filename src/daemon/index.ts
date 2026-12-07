@@ -23,6 +23,6 @@ export interface HubDaemon {
 }
 
 export const DEFAULT_DAEMON_HOST = "127.0.0.1";
-export const DEFAULT_DAEMON_PORT = 4789;
+export const DEFAULT_DAEMON_PORT = 47891;
 
 export { TsuyoiDaemon } from "./server.js";

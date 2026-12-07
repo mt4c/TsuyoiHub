@@ -2,7 +2,7 @@
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveHubPaths } from "../config/index.js";
+import { loadEffectiveConfig, resolveHubPaths, saveLocalConfig, savePortableConfig } from "../config/index.js";
 import { TsuyoiDaemon } from "../daemon/index.js";
 import type { BusTaskStatus } from "../domains/bus/index.js";
 import { createStdioMcpServer } from "../mcp/index.js";
@@ -52,8 +52,10 @@ function formatHelp(): string {
     "  bus task claim <taskId> --agent <id>",
     "  bus task complete <taskId> --agent <id> [--summary <s>] [--kb <id>]",
     "",
-    "Servers:",
-    "  daemon [--host <host>] [--port <port>]            Start local HTTP + MCP + SSE daemon",
+    "Servers & Settings:",
+    "  ui [--host <host>] [--port <port>]                Start local server with Management Web UI",
+    "  daemon [--host <host>] [--port <port>]            Start local HTTP + Web UI + MCP + SSE daemon",
+    "  settings [set-port <port>] [--max-chars <n>]      View or update app settings (default port: 47891)",
     "  mcp                                               Start MCP stdio server",
     "",
     "Options:",
@@ -610,7 +612,58 @@ export async function runCli(argv: readonly string[], options: RunCliOptions = {
       }
     }
 
-    if (command === "daemon") {
+    if (command === "settings") {
+      const [subcommand, ...subArgs] = rest;
+      if (!subcommand || subcommand === "show") {
+        initHub({ paths });
+        const config = loadEffectiveConfig(paths);
+        io.stdout(
+          JSON.stringify(
+            {
+              daemon: {
+                host: config.local.daemon.host,
+                port: config.local.daemon.port,
+              },
+              memory: config.portable.memory,
+              paths: {
+                configPath: paths.configPath,
+                localConfigPath: paths.localConfigPath,
+              },
+            },
+            null,
+            2,
+          ),
+        );
+        return 0;
+      }
+
+      if (subcommand === "set-port") {
+        const rawPort = subArgs[0];
+        if (!rawPort) {
+          throw new Error("settings set-port requires a port number (1024-65535)");
+        }
+        const parsedPort = Number.parseInt(rawPort, 10);
+        initHub({ paths });
+        const updated = saveLocalConfig(paths, { port: parsedPort });
+        io.stdout(`Updated TsuyoiHub server port to ${updated.daemon.port} in ${paths.localConfigPath}`);
+        return 0;
+      }
+
+      if (subcommand === "--max-chars") {
+        const rawMax = subArgs[0];
+        if (!rawMax) {
+          throw new Error("settings --max-chars requires an integer");
+        }
+        initHub({ paths });
+        const updated = savePortableConfig(paths, { maxBootstrapChars: Number.parseInt(rawMax, 10) });
+        io.stdout(`Updated memory.maxBootstrapChars to ${updated.memory?.maxBootstrapChars} in ${paths.configPath}`);
+        return 0;
+      }
+
+      throw new Error(`Unknown settings subcommand: ${subcommand}. Expected: show, set-port <port>`);
+    }
+
+    if (command === "daemon" || command === "ui") {
       let host: string | undefined;
       let port: number | undefined;
       for (let i = 0; i < rest.length; i++) {
@@ -624,7 +677,7 @@ export async function runCli(argv: readonly string[], options: RunCliOptions = {
           port = Number.parseInt(parsed.value, 10);
           i = parsed.nextIndex;
         } else {
-          throw new Error(`Unknown option for daemon: ${arg}`);
+          throw new Error(`Unknown option for ${command}: ${arg}`);
         }
       }
       const daemon = new TsuyoiDaemon({
@@ -634,7 +687,7 @@ export async function runCli(argv: readonly string[], options: RunCliOptions = {
       });
       const status = await daemon.start();
       io.stdout(
-        `TsuyoiHub daemon listening on http://${status.host}:${status.port} (MCP: /mcp, SSE: /events, token in ${paths.localConfigPath})`,
+        `TsuyoiHub listening on http://${status.host}:${status.port}/ (UI: /, MCP: /mcp, SSE: /events, token in ${paths.localConfigPath})`,
       );
       await new Promise<void>((resolve) => {
         const shutdown = (): void => {
