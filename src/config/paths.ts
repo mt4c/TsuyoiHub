@@ -38,8 +38,8 @@ export function resolveHubPaths(options: ResolveHubPathsOptions = {}): HubPaths 
     root,
     memoryDir: path.join(root, "memory"),
     kbDir: path.join(root, "kb"),
-    dbPath: path.join(root, "tsuyoihub.db"),
-    configPath: path.join(root, "config.json"),
+    dbPath: path.join(root, "state.db"),
+    configPath: path.join(root, "config.yaml"),
     runtimeDir: path.join(root, "run"),
   };
 }

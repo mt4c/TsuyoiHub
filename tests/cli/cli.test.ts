@@ -47,7 +47,7 @@ describe("tsuyoi CLI", () => {
     expect(stderr).toEqual([]);
     const parsed = JSON.parse(stdout.join("\n")) as { root: string; dbPath: string };
     expect(parsed.root).toBe(customHome);
-    expect(parsed.dbPath).toBe(path.join(customHome, "tsuyoihub.db"));
+    expect(parsed.dbPath).toBe(path.join(customHome, "state.db"));
   });
 
   it("returns exit code 1 for unknown commands", () => {

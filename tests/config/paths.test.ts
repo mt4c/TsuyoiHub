@@ -15,8 +15,8 @@ describe("resolveHubPaths", () => {
     expect(paths.root).toBe(expectedRoot);
     expect(paths.memoryDir).toBe(path.join(expectedRoot, "memory"));
     expect(paths.kbDir).toBe(path.join(expectedRoot, "kb"));
-    expect(paths.dbPath).toBe(path.join(expectedRoot, "tsuyoihub.db"));
-    expect(paths.configPath).toBe(path.join(expectedRoot, "config.json"));
+    expect(paths.dbPath).toBe(path.join(expectedRoot, "state.db"));
+    expect(paths.configPath).toBe(path.join(expectedRoot, "config.yaml"));
     expect(paths.runtimeDir).toBe(path.join(expectedRoot, "run"));
   });
 
@@ -30,7 +30,7 @@ describe("resolveHubPaths", () => {
     expect(paths.root).toBe(customRoot);
     expect(paths.memoryDir).toBe(path.join(customRoot, "memory"));
     expect(paths.kbDir).toBe(path.join(customRoot, "kb"));
-    expect(paths.dbPath).toBe(path.join(customRoot, "tsuyoihub.db"));
+    expect(paths.dbPath).toBe(path.join(customRoot, "state.db"));
   });
 
   it("ignores blank TSUYOIHUB_HOME values", () => {
