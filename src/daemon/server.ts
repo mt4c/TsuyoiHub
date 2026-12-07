@@ -13,6 +13,11 @@ import type { BusTaskStatus } from "../domains/bus/index.js";
 import type { MemoryScope } from "../domains/memory/index.js";
 import { createTsuyoiMcpServer } from "../mcp/server.js";
 import { TsuyoiHubRuntime } from "../runtime.js";
+import {
+  createSystemTray,
+  type SystemTrayOptions,
+  type TrayController,
+} from "../tray/index.js";
 import { renderManagementUiHtml } from "../ui/index.js";
 import type { DaemonOptions, DaemonStatus, HubDaemon } from "./index.js";
 
@@ -78,8 +83,12 @@ export class TsuyoiDaemon implements HubDaemon {
   readonly runtime: TsuyoiHubRuntime;
   private readonly host: string;
   private readonly requestedPort: number;
+  private readonly trayEnabled: boolean;
+  private readonly onQuitRequested: (() => void) | undefined;
+  private readonly trayFactory: (options: SystemTrayOptions) => TrayController;
   private actualPort: number;
   private server: http.Server | undefined;
+  private tray: TrayController | undefined;
   private readonly sseClients = new Set<ServerResponse>();
   private unsubscribeBus: (() => void) | undefined;
 
@@ -87,7 +96,14 @@ export class TsuyoiDaemon implements HubDaemon {
     this.runtime = new TsuyoiHubRuntime({ paths: options.paths });
     this.host = options.host ?? this.runtime.config.local.daemon.host;
     this.requestedPort = options.port ?? this.runtime.config.local.daemon.port;
+    this.trayEnabled = options.tray === true;
+    this.onQuitRequested = options.onQuitRequested;
+    this.trayFactory = options.trayFactory ?? createSystemTray;
     this.actualPort = this.requestedPort;
+  }
+
+  get webUiUrl(): string {
+    return `http://${this.host}:${this.actualPort}/`;
   }
 
   get token(): string {
@@ -179,6 +195,7 @@ export class TsuyoiDaemon implements HubDaemon {
     this.server = nextServer;
     this.actualPort = address.port;
     this.writeMetadata();
+    this.tray?.updateUrl(this.webUiUrl);
 
     return oldServer ?? nextServer;
   }
@@ -640,10 +657,24 @@ export class TsuyoiDaemon implements HubDaemon {
     this.server = server;
     this.writeMetadata();
 
+    if (this.trayEnabled) {
+      this.tray = this.trayFactory({
+        url: this.webUiUrl,
+        ...(this.onQuitRequested ? { onQuit: this.onQuitRequested } : {}),
+      });
+      await this.tray.start();
+    }
+
     return this.status();
   }
 
   async stop(): Promise<void> {
+    if (this.tray) {
+      const tray = this.tray;
+      this.tray = undefined;
+      await tray.stop();
+    }
+
     if (this.unsubscribeBus) {
       this.unsubscribeBus();
       this.unsubscribeBus = undefined;

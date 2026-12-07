@@ -6,6 +6,7 @@ export * from "./domains/bus/index.js";
 export * from "./runtime.js";
 export * from "./daemon/index.js";
 export * from "./mcp/index.js";
+export * from "./tray/index.js";
 export * from "./ui/index.js";
 export {
   LINK_AGENT_MARKER_END,

@@ -53,8 +53,8 @@ function formatHelp(): string {
     "  bus task complete <taskId> --agent <id> [--summary <s>] [--kb <id>]",
     "",
     "Servers & Settings:",
-    "  ui [--host <host>] [--port <port>]                Start local server with Management Web UI",
-    "  daemon [--host <host>] [--port <port>]            Start local HTTP + Web UI + MCP + SSE daemon",
+    "  ui [--host <host>] [--port <port>] [--no-tray]    Start local server with Web UI and system tray icon",
+    "  daemon [--host <host>] [--port <port>] [--no-tray] Start local HTTP + Web UI + MCP + SSE daemon",
     "  settings [set-port <port>] [--max-chars <n>]      View or update app settings (default port: 47891)",
     "  mcp                                               Start MCP stdio server",
     "",
@@ -666,6 +666,7 @@ export async function runCli(argv: readonly string[], options: RunCliOptions = {
     if (command === "daemon" || command === "ui") {
       let host: string | undefined;
       let port: number | undefined;
+      let tray = true;
       for (let i = 0; i < rest.length; i++) {
         const arg = rest[i]!;
         if (arg === "--host") {
@@ -676,23 +677,37 @@ export async function runCli(argv: readonly string[], options: RunCliOptions = {
           const parsed = requireOptionValue(rest, i, "--port");
           port = Number.parseInt(parsed.value, 10);
           i = parsed.nextIndex;
+        } else if (arg === "--no-tray") {
+          tray = false;
         } else {
           throw new Error(`Unknown option for ${command}: ${arg}`);
         }
       }
+
+      let triggerShutdown: (() => void) | undefined;
       const daemon = new TsuyoiDaemon({
         paths,
         ...(host !== undefined ? { host } : {}),
         ...(port !== undefined && Number.isFinite(port) ? { port } : {}),
+        tray,
+        onQuitRequested: () => {
+          triggerShutdown?.();
+        },
       });
       const status = await daemon.start();
       io.stdout(
-        `TsuyoiHub listening on http://${status.host}:${status.port}/ (UI: /, MCP: /mcp, SSE: /events, token in ${paths.localConfigPath})`,
+        `TsuyoiHub listening on http://${status.host}:${status.port}/ (UI: /, MCP: /mcp, SSE: /events, tray: ${tray ? "on" : "off"}, token in ${paths.localConfigPath})`,
       );
       await new Promise<void>((resolve) => {
+        let done = false;
         const shutdown = (): void => {
+          if (done) {
+            return;
+          }
+          done = true;
           void daemon.stop().finally(resolve);
         };
+        triggerShutdown = shutdown;
         process.once("SIGINT", shutdown);
         process.once("SIGTERM", shutdown);
       });

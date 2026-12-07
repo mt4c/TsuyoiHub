@@ -43,10 +43,11 @@ See [docs/architecture.md](docs/architecture.md) for details.
 ### Start the Local Management UI, Daemon, or MCP Server
 
 ```bash
-# Start the local server with the Management Web UI, MCP, and SSE
+# Start the local server with the Management Web UI, system tray icon, MCP, and SSE
 # Defaults to 127.0.0.1:47891 (high non-regular port to avoid blocking local dev servers)
+# Left-click the tray icon to open the Web UI; right-click for Open Web UI, App Settings, and Stop TsuyoiHub
 tsuyoi ui
-# (or `tsuyoi daemon`)
+# (or `tsuyoi daemon`; pass `--no-tray` to run headless without a tray icon)
 
 # Change the configured port from the CLI or in the Web UI under App Settings
 tsuyoi settings
